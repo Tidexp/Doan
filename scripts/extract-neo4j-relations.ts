@@ -46,11 +46,18 @@ async function extractAllRelations() {
     console.log(`Found ${allRelsResult.records.length} relationships (limited to 500)\n`);
 
     // Group by relationship type
-    const byType: Record<string, any[]> = {};
+    type Rel = {
+      from: string;
+      to: string;
+      properties: Record<string, string | undefined>;
+      sourceId: string;
+      chunkId: string;
+    };
+    const byType: Record<string, Rel[]> = {};
 
     allRelsResult.records.forEach((record) => {
       const relType = record.get("relType");
-      const rel = {
+      const rel: Rel = {
         from: record.get("fromLabel"),
         to: record.get("toLabel"),
         properties: record.get("props"),

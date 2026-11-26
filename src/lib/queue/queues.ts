@@ -39,3 +39,17 @@ export async function enqueueDocumentJob(sourceId: string) {
     },
   );
 }
+
+export async function enqueueChunkIndexJob(sourceId: string, chunkId: string) {
+  await getDocumentQueue().add(
+    "reindex-chunk",
+    { sourceId, chunkId },
+    {
+      jobId: `reindex-${chunkId}-${Date.now()}`,
+      attempts: 3,
+      backoff: { type: "exponential", delay: 5000 },
+      removeOnComplete: 50,
+      removeOnFail: 50,
+    },
+  );
+}

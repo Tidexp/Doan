@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { CloudDownload, LoaderCircle } from "lucide-react";
 
 type PickerFile = {
   id: string;
@@ -41,7 +42,6 @@ type GoogleApi = {
     api: string,
     options: { callback: () => void; onerror: () => void },
   ): void;
-  picker: GooglePicker;
 };
 
 type GoogleTokenClient = {
@@ -56,12 +56,13 @@ type GoogleIdentity = {
       callback: (response: { access_token?: string; error?: string }) => void;
     }): GoogleTokenClient;
   };
+  picker?: GooglePicker;
 };
 
 declare global {
   interface Window {
     gapi?: GoogleApi;
-    google?: { accounts?: GoogleIdentity };
+    google?: { accounts?: GoogleIdentity; picker?: GooglePicker };
   }
 }
 
@@ -202,7 +203,8 @@ export function DriveImportButton({
       const pickerScript = "https://apis.google.com/js/api.js";
       await Promise.all([loadScript(gisScript), loadScript(pickerScript)]);
 
-      const googleIdentity = window.google?.accounts;
+      const google = window.google;
+      const googleIdentity = google?.accounts;
       const googleApi = window.gapi;
       if (!googleIdentity || !googleApi) {
         throw new Error("Google Drive chưa tải xong. Hãy thử lại.");
@@ -214,6 +216,11 @@ export function DriveImportButton({
           onerror: () => reject(new Error("Không khởi tạo được Google Picker.")),
         });
       });
+
+      const googlePicker = google?.picker;
+      if (!googlePicker) {
+        throw new Error("Google Picker chưa sẵn sàng. Hãy tải lại trang và thử lại.");
+      }
 
       const token = await new Promise<string>((resolve, reject) => {
         const tokenClient = googleIdentity.oauth2.initTokenClient({
@@ -237,19 +244,19 @@ export function DriveImportButton({
       });
 
       await new Promise<void>((resolve) => {
-        const view = new googleApi.picker.DocsView(
-          googleApi.picker.ViewId.DOCS,
+        const view = new googlePicker.DocsView(
+          googlePicker.ViewId.DOCS,
         )
           .setIncludeFolders(false)
           .setMimeTypes(SUPPORTED_DRIVE_TYPES.join(","));
-        const picker = new googleApi.picker.PickerBuilder()
+        const picker = new googlePicker.PickerBuilder()
           .addView(view)
           .setAppId(appId)
           .setDeveloperKey(apiKey)
           .setOAuthToken(token)
-          .enableFeature(googleApi.picker.Feature.MULTISELECT_ENABLED)
+          .enableFeature(googlePicker.Feature.MULTISELECT_ENABLED)
           .setCallback((data) => {
-            if (data.action === googleApi.picker.Action.PICKED && data.docs) {
+            if (data.action === googlePicker.Action.PICKED && data.docs) {
               void importFiles(data.docs, token).finally(resolve);
               return;
             }
@@ -274,9 +281,14 @@ export function DriveImportButton({
       type="button"
       disabled={disabled || busy}
       onClick={openPicker}
-      className="rounded-lg border border-[var(--line)] bg-white px-4 py-2 disabled:opacity-60"
+      className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)] px-4 text-sm font-semibold text-[var(--text)] shadow-sm transition hover:bg-[var(--surface)] hover:shadow-md focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[var(--accent-light)] disabled:cursor-not-allowed disabled:opacity-55"
     >
-      {busy ? "Đang nhập từ Drive..." : "Nhập từ Google Drive"}
+      {busy ? (
+        <LoaderCircle className="animate-spin" size={17} />
+      ) : (
+        <CloudDownload size={18} />
+      )}
+      {busy ? "Đang nhập từ Drive..." : "Chọn tệp từ Google Drive"}
     </button>
   );
 }

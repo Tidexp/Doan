@@ -12,26 +12,29 @@ export function gemini() {
   return client;
 }
 
-export function extractModel() {
-  return gemini().getGenerativeModel({
-    model: env().GEMINI_EXTRACT_MODEL,
-    generationConfig: {
-      temperature: 0.1,
-      responseMimeType: "application/json",
+/** `timeoutMs` bounds each request; use a short one for optional steps (rewrite, rerank). */
+export function extractModel(timeoutMs?: number) {
+  return gemini().getGenerativeModel(
+    {
+      model: env().GEMINI_EXTRACT_MODEL,
+      generationConfig: {
+        temperature: 0.1,
+        responseMimeType: "application/json",
+      },
     },
-  });
+    timeoutMs ? { timeout: timeoutMs } : undefined,
+  );
 }
 
-export function answerModel() {
+export function answerModel(modelName = env().GEMINI_ANSWER_MODEL) {
   return gemini().getGenerativeModel({
-    model: env().GEMINI_ANSWER_MODEL,
+    model: modelName,
     generationConfig: { temperature: 0.2 },
   });
 }
 
 export function embeddingModel() {
   const modelName = env().GEMINI_EMBEDDING_MODEL;
-  console.log(`Using embedding model: ${modelName}`);
   return gemini().getGenerativeModel({
     model: modelName,
   });

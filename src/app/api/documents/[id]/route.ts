@@ -2,7 +2,12 @@ import { NextResponse } from "next/server";
 import { desc, eq } from "drizzle-orm";
 import fs from "node:fs/promises";
 import { auth } from "@/auth";
-import { canAccessSource, canModifySource } from "@/lib/auth/permissions";
+import {
+  canAccessSource,
+  canModifySource,
+  listAccessibleSourceIds,
+} from "@/lib/auth/permissions";
+import { listConflicts, listDuplicatePairs } from "@/lib/quality";
 import { db } from "@/lib/db";
 import { documentChunks, processingLogs, sources } from "@/lib/db/schema";
 import { deleteGraphBySourceId } from "@/lib/graph/queries";
@@ -40,7 +45,25 @@ export async function GET(
     .where(eq(processingLogs.sourceId, id))
     .orderBy(desc(processingLogs.createdAt));
 
-  return NextResponse.json({ source, chunks, logs });
+  // Only show findings whose other document the viewer may read too.
+  const [accessible, conflicts, duplicates] = await Promise.all([
+    listAccessibleSourceIds(session.user).then((ids) => new Set(ids)),
+    listConflicts([id]),
+    listDuplicatePairs([id]),
+  ]);
+  const visible = (left: string, right: string) => accessible.has(left) && accessible.has(right);
+
+  return NextResponse.json(
+    {
+      source,
+      chunks,
+      logs,
+      conflicts: conflicts.filter((c) => visible(c.leftSourceId, c.rightSourceId)),
+      duplicates: duplicates.filter((d) => visible(d.leftSourceId, d.rightSourceId)),
+      canEdit: await canModifySource(session.user, id),
+    },
+    { headers: { "Cache-Control": "private, no-store, max-age=0" } },
+  );
 }
 
 export async function DELETE(
@@ -70,13 +93,16 @@ export async function DELETE(
   }
 
   try {
-    // Delete from Neo4j graph database
-    if (hasNeo4j()) {
-      await deleteGraphBySourceId(id);
-    }
-
     // Delete from database (cascades to chunks, logs via schema)
     await db.delete(sources).where(eq(sources.id, id));
+
+    // Best effort: an unreachable Neo4j must not block deletion; orphaned graph
+    // nodes are filtered out at query time by the allowed source ids.
+    if (hasNeo4j()) {
+      await deleteGraphBySourceId(id).catch((graphError: unknown) =>
+        console.warn(`Could not delete graph for ${id}:`, graphError instanceof Error ? graphError.message : graphError),
+      );
+    }
 
     // Delete physical file
     try {

@@ -16,10 +16,35 @@ const envSchema = z.object({
   GEMINI_API_KEY: z.string().optional(),
   GEMINI_EXTRACT_MODEL: z.string().default("gemini-2.0-flash-lite"),
   GEMINI_ANSWER_MODEL: z.string().default("gemini-2.0-flash"),
+  GEMINI_ANSWER_FALLBACK_MODEL: z.string().optional(),
   GEMINI_EMBEDDING_MODEL: z.string().default("text-embedding-004"),
   EMBED_CONCURRENCY: z.coerce.number().default(6),
   EXTRACT_CONCURRENCY: z.coerce.number().default(6),
   CHUNK_MAX_CHARS: z.coerce.number().default(3500),
+  CHUNK_TARGET_CHARS: z.coerce.number().default(1200),
+  CHUNK_OVERLAP_CHARS: z.coerce.number().default(180),
+  EMBED_TASK_TYPES: z
+    .string()
+    .default("true")
+    .transform((value) => value !== "false"),
+  RAG_MIN_SIMILARITY: z.coerce.number().default(0.45),
+  RAG_TOP_K: z.coerce.number().default(6),
+  RAG_RERANK: z
+    .string()
+    .default("true")
+    .transform((value) => value !== "false"),
+  ENABLE_GRAPH_EXTRACTION: z
+    .string()
+    .default("true")
+    .transform((value) => value !== "false"),
+  ENABLE_OCR: z
+    .string()
+    .default("true")
+    .transform((value) => value !== "false"),
+  /** Defaults to GEMINI_EXTRACT_MODEL. */
+  GEMINI_OCR_MODEL: z.string().optional(),
+  OCR_MAX_PAGES: z.coerce.number().default(200),
+  MAX_UPLOAD_MB: z.coerce.number().default(25),
   UPLOAD_DIR: z.string().default("./uploads"),
 });
 

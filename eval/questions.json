@@ -1,0 +1,17 @@
+[
+  { "type": "factual", "question": "Đề tài đồ án tên là gì?", "expectedSources": ["DE_CUONG"], "expectedText": ["Enterprise Graph-RAG"] },
+  { "type": "factual", "question": "Hệ thống hỗ trợ những định dạng tài liệu đầu vào nào?", "expectedSources": ["DE_CUONG"], "expectedText": ["PDF, DOCX, Markdown"] },
+  { "type": "factual", "question": "Đồ thị tri thức dùng công nghệ gì?", "expectedSources": ["DE_CUONG"], "expectedText": ["Neo4j"] },
+  { "type": "factual", "question": "Dùng gì để xử lý tác vụ nền?", "expectedSources": ["DE_CUONG"], "expectedText": ["BullMQ"] },
+  { "type": "factual", "question": "Vector embedding được lưu ở đâu?", "expectedSources": ["DE_CUONG"], "expectedText": ["pgvector"] },
+  { "type": "factual", "question": "Giai đoạn 4 của kế hoạch làm gì?", "expectedSources": ["DE_CUONG"], "expectedText": ["phân quyền truy cập"] },
+  { "type": "factual", "question": "Vì sao NotebookLM không phù hợp cho doanh nghiệp?", "expectedSources": ["DE_CUONG"], "expectedText": ["NotebookLM"] },
+  { "type": "factual", "question": "Phân quyền được thực hiện ở mức nào?", "expectedSources": ["DE_CUONG"], "expectedText": ["phòng ban/vai trò"] },
+  { "type": "relational", "question": "Mối quan hệ giữa tìm kiếm vector và đồ thị tri thức trong kiến trúc truy hồi lai", "expectedSources": ["DE_CUONG"], "expectedText": ["Hybrid RAG"] },
+  { "type": "relational", "question": "Phát hiện mâu thuẫn liên quan đến đồ thị tri thức như thế nào?", "expectedSources": ["DE_CUONG"], "expectedText": ["quan hệ nghịch"] },
+  { "type": "relational", "question": "So sánh cấu hình chỉ dùng vector search với Hybrid RAG đầy đủ ở phần đánh giá", "expectedSources": ["DE_CUONG"], "expectedText": ["chỉ dùng vector search"] },
+  { "type": "relational", "question": "Những thành phần nào tham gia quy trình trả lời câu hỏi?", "expectedSources": ["DE_CUONG"], "expectedText": ["Quy trình trả lời câu hỏi"] },
+  { "type": "paraphrase", "question": "ngon ngu lap trinh cua ung dung web", "expectedSources": ["DE_CUONG"], "expectedText": ["Next.js"] },
+  { "type": "paraphrase", "question": "xử lý nặng có chạy cùng lúc với lúc người dùng hỏi không", "expectedSources": ["DE_CUONG"], "expectedText": ["bất đồng bộ"] },
+  { "type": "paraphrase", "question": "ai là người làm đồ án này", "expectedSources": ["DE_CUONG"], "expectedText": ["Sinh viên thực hiện"] }
+]

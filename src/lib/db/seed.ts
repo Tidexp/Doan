@@ -25,21 +25,38 @@ async function upsertUser(input: {
   role: "admin" | "manager" | "employee" | "guest";
   departmentId: string | null;
 }) {
+  const passwordHash = input.password
+    ? await bcrypt.hash(input.password, 10)
+    : null;
   const [existing] = await db
     .select()
     .from(users)
     .where(eq(users.email, input.email))
     .limit(1);
-  if (existing) return existing;
+  if (existing) {
+    const [updated] = await db
+      .update(users)
+      .set({
+        name: input.name,
+        passwordHash,
+        role: input.role,
+        active: true,
+        approvalStatus: "approved",
+        departmentId: input.departmentId,
+      })
+      .where(eq(users.id, existing.id))
+      .returning();
+    return updated;
+  }
   const [created] = await db
     .insert(users)
     .values({
       name: input.name,
       email: input.email,
-      passwordHash: input.password
-        ? await bcrypt.hash(input.password, 10)
-        : null,
+      passwordHash,
       role: input.role,
+      active: true,
+      approvalStatus: "approved",
       departmentId: input.departmentId,
     })
     .returning();

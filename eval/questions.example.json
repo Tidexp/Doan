@@ -1,0 +1,11 @@
+[
+  {
+    "question": "Nhân viên chính thức được nghỉ phép năm bao nhiêu ngày?",
+    "expectedSources": ["Quy chế"],
+    "expectedText": ["nghỉ phép"]
+  },
+  {
+    "question": "Quy trình xin nghỉ ốm gồm những bước nào?",
+    "expectedSources": ["Quy trình"]
+  }
+]

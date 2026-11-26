@@ -130,6 +130,9 @@ npm run worker
 - Vào trang **Admin** (`/admin`)
 - Xem thống kê: số tài liệu, chunks, người dùng
 - Quản lý quyền truy cập
+- Khi người dùng đăng nhập Google lần đầu, hệ thống tạo yêu cầu ở trạng thái chờ duyệt và không cấp quyền vào ứng dụng. Admin có thể duyệt (vai trò mặc định là nhân viên) hoặc từ chối trong danh sách người dùng.
+- Sau khi cập nhật schema, chạy `npm run db:push` để tạo trạng thái phê duyệt trong database.
+- Lịch sử trò chuyện hỗ trợ đổi tên, ghim và xóa; chạy `npm run db:push` sau khi cập nhật schema để tạo cột ghim.
 - Có thể nhập danh sách người dùng hàng loạt bằng CSV tại mục quản trị tài khoản. Tệp cần cột `name,email`; `role` và `department` là tùy chọn. Xem trước để kiểm tra lỗi trước khi xác nhận. Email trùng tài khoản hiện có hoặc lặp trong tệp sẽ bị bỏ qua.
 - Tài khoản nhập từ CSV dùng Google để đăng nhập; phòng ban phải khớp tên hoặc slug đã tồn tại. Excel `.xlsx` chưa được hỗ trợ; hãy lưu bảng tính thành CSV UTF-8 trước khi tải lên.
 

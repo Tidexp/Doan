@@ -1,11 +1,17 @@
 import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import { Be_Vietnam_Pro, Geist_Mono, Literata } from "next/font/google";
 import { AuthSessionProvider } from "@/components/providers";
 import "./globals.css";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
+const ui = Be_Vietnam_Pro({
+  variable: "--font-ui",
   subsets: ["latin", "vietnamese"],
+  weight: ["400", "500", "600", "700"],
+});
+
+const display = Literata({
+  variable: "--font-display",
+  subsets: ["latin", "latin-ext", "vietnamese"],
 });
 
 const geistMono = Geist_Mono({
@@ -24,8 +30,10 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="vi">
-      <body className={`${geistSans.variable} ${geistMono.variable} antialiased`}>
+    <html lang="vi" suppressHydrationWarning>
+      <body
+        className={`${ui.variable} ${display.variable} ${geistMono.variable} antialiased`}
+      >
         <AuthSessionProvider>{children}</AuthSessionProvider>
       </body>
     </html>

@@ -1,8 +1,10 @@
 import {
   boolean,
+  customType,
   index,
   integer,
   jsonb,
+  smallint,
   pgEnum,
   pgTable,
   real,
@@ -12,13 +14,47 @@ import {
   uuid,
   vector,
 } from "drizzle-orm/pg-core";
-import { relations } from "drizzle-orm";
+import { relations, sql } from "drizzle-orm";
+
+const tsvector = customType<{ data: string }>({
+  dataType() {
+    return "tsvector";
+  },
+});
+
+export type ChunkMetadata = {
+  chunkIndex: number;
+  heading?: string;
+  /** Parent headings, outermost first, e.g. ["Chương 2", "Điều 5"]. */
+  headingPath?: string[];
+  pageStart?: number;
+  pageEnd?: number;
+  tokenCount: number;
+  /** sha256 of the chunk content as produced by the chunker. */
+  contentHash?: string;
+  /** contentHash of the original chunk this manual edit replaced. */
+  originalHash?: string;
+  indexingStatus?: "pending" | "failed" | "unavailable";
+  manuallyEdited?: boolean;
+};
+
+export type RetrievalTrace = {
+  searchQuery: string;
+  route: string;
+  chunks: Array<{ chunkId: string; score: number; reranked?: number }>;
+};
 
 export const userRoleEnum = pgEnum("user_role", [
   "admin",
   "manager",
   "employee",
   "guest",
+]);
+
+export const userApprovalStatusEnum = pgEnum("user_approval_status", [
+  "pending",
+  "approved",
+  "rejected",
 ]);
 
 export const sourceStatusEnum = pgEnum("source_status", [
@@ -51,6 +87,9 @@ export const users = pgTable(
     passwordHash: text("password_hash"),
     role: userRoleEnum("role").notNull().default("employee"),
     active: boolean("active").notNull().default(true),
+    approvalStatus: userApprovalStatusEnum("approval_status")
+      .notNull()
+      .default("approved"),
     departmentId: uuid("department_id").references(() => departments.id, {
       onDelete: "set null",
     }),
@@ -78,6 +117,7 @@ export const sources = pgTable(
     errorMessage: text("error_message"),
     pageCount: integer("page_count"),
     chunkCount: integer("chunk_count"),
+    contentHash: text("content_hash"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),
@@ -88,6 +128,7 @@ export const sources = pgTable(
   (table) => [
     index("sources_status_idx").on(table.status),
     index("sources_department_idx").on(table.departmentId),
+    index("sources_content_hash_idx").on(table.contentHash),
   ],
 );
 
@@ -101,18 +142,25 @@ export const documentChunks = pgTable(
     content: text("content").notNull(),
     // Gemini embedding-2 = 3072 dims. Keep this in sync with GEMINI_EMBEDDING_MODEL.
     embedding: vector("embedding", { dimensions: 3072 }),
-    metadata: jsonb("metadata")
-      .$type<{
-        chunkIndex: number;
-        heading?: string;
-        tokenCount: number;
-      }>()
-      .notNull(),
+    metadata: jsonb("metadata").$type<ChunkMetadata>().notNull(),
+    // Accent-insensitive full-text index. Needs immutable_unaccent() from
+    // scripts/rag-upgrade.sql (run `npm run db:rag-upgrade` before db:push).
+    searchVector: tsvector("search_vector").generatedAlwaysAs(
+      sql`to_tsvector('simple', immutable_unaccent(content))`,
+    ),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),
   },
-  (table) => [index("chunks_source_idx").on(table.sourceId)],
+  (table) => [
+    index("chunks_source_idx").on(table.sourceId),
+    index("chunks_search_idx").using("gin", table.searchVector),
+    // HNSW caps plain vectors at 2000 dims; halfvec allows up to 4000.
+    index("chunks_embedding_halfvec_idx").using(
+      "hnsw",
+      sql`(${table.embedding}::halfvec(3072)) halfvec_cosine_ops`,
+    ),
+  ],
 );
 
 export const sourcePermissions = pgTable(
@@ -161,6 +209,42 @@ export const duplicateFlags = pgTable(
   ],
 );
 
+/**
+ * Contradicting statements: two facts with the same subject + attribute but a
+ * different value (found via the knowledge graph, confirmed by the LLM), or a
+ * contradiction stated inside one chunk.
+ */
+export const conflictFlags = pgTable(
+  "conflict_flags",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    leftSourceId: uuid("left_source_id")
+      .notNull()
+      .references(() => sources.id, { onDelete: "cascade" }),
+    rightSourceId: uuid("right_source_id")
+      .notNull()
+      .references(() => sources.id, { onDelete: "cascade" }),
+    leftChunkId: uuid("left_chunk_id").references(() => documentChunks.id, {
+      onDelete: "cascade",
+    }),
+    rightChunkId: uuid("right_chunk_id").references(() => documentChunks.id, {
+      onDelete: "cascade",
+    }),
+    subject: text("subject"),
+    attribute: text("attribute"),
+    leftText: text("left_text").notNull(),
+    rightText: text("right_text").notNull(),
+    reason: text("reason"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("conflict_left_idx").on(table.leftSourceId),
+    index("conflict_right_idx").on(table.rightSourceId),
+  ],
+);
+
 export const processingLogs = pgTable(
   "processing_logs",
   {
@@ -185,6 +269,7 @@ export const conversations = pgTable("conversations", {
     .notNull()
     .references(() => users.id, { onDelete: "cascade" }),
   title: text("title").notNull().default("Hội thoại mới"),
+  isPinned: boolean("is_pinned").notNull().default(false),
   createdAt: timestamp("created_at", { withTimezone: true })
     .defaultNow()
     .notNull(),
@@ -201,12 +286,18 @@ export const messages = pgTable(
     content: text("content").notNull(),
     citations: jsonb("citations").$type<
       Array<{
+        referenceNumber?: number;
         sourceId: string;
         chunkId: string;
         title: string;
         snippet: string;
+        pageStart?: number;
+        pageEnd?: number;
       }>
     >(),
+    retrieval: jsonb("retrieval").$type<RetrievalTrace>(),
+    /** 1 = helpful, -1 = not helpful, null = no feedback. */
+    feedback: smallint("feedback"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),

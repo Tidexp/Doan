@@ -6,6 +6,11 @@ import { eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { users } from "@/lib/db/schema";
 import type { UserRole } from "@/lib/auth/users";
+import {
+  clearLoginFailures,
+  isLoginLocked,
+  recordLoginFailure,
+} from "@/lib/auth/login-throttle";
 
 declare module "next-auth" {
   interface Session {
@@ -55,16 +60,28 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
           .toLowerCase();
         const password = String(credentials?.password ?? "");
         if (!email || !password) return null;
+        if (isLoginLocked(email)) return null;
 
         const [user] = await db
           .select()
           .from(users)
           .where(eq(users.email, email))
           .limit(1);
-        if (!user?.active || !user.passwordHash) return null;
+        if (
+          !user?.active ||
+          user.approvalStatus !== "approved" ||
+          !user.passwordHash
+        ) {
+          recordLoginFailure(email);
+          return null;
+        }
 
         const ok = await bcrypt.compare(password, user.passwordHash);
-        if (!ok) return null;
+        if (!ok) {
+          recordLoginFailure(email);
+          return null;
+        }
+        clearLoginFailures(email);
         return {
           id: user.id,
           name: user.name,
@@ -75,10 +92,10 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
     }),
   ],
   callbacks: {
-    async signIn({ user, account }) {
+    async signIn({ user, account, profile }) {
       if (account?.provider !== "google") return true;
       const email = user.email?.trim().toLowerCase();
-      if (!email) return false;
+      if (!email || profile?.email_verified !== true) return false;
 
       const allowedDomain = process.env.AUTH_GOOGLE_ALLOWED_DOMAIN?.toLowerCase();
       if (allowedDomain && !email.endsWith(`@${allowedDomain}`)) {
@@ -86,11 +103,39 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       }
 
       const [existing] = await db
-        .select({ id: users.id, active: users.active })
+        .select({ id: users.id })
         .from(users)
         .where(eq(users.email, email))
         .limit(1);
-      return Boolean(existing?.active);
+      if (!existing) {
+        await db
+          .insert(users)
+          .values({
+            name: user.name?.trim() || email,
+            email,
+            image: user.image,
+            emailVerified: new Date(),
+            role: "employee",
+            active: false,
+            approvalStatus: "pending",
+          })
+          .onConflictDoNothing({ target: users.email });
+      }
+
+      const [accountRecord] = await db
+        .select({
+          active: users.active,
+          approvalStatus: users.approvalStatus,
+        })
+        .from(users)
+        .where(eq(users.email, email))
+        .limit(1);
+      if (accountRecord?.approvalStatus === "pending") {
+        return "/login?error=ApprovalPending";
+      }
+      return Boolean(
+        accountRecord?.active && accountRecord.approvalStatus === "approved",
+      );
     },
     async jwt({ token, user }) {
       const email = (user?.email ?? token.email)?.toString().toLowerCase();
@@ -100,7 +145,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
           .from(users)
           .where(eq(users.email, email))
           .limit(1);
-        if (existing?.active) {
+        if (existing?.active && existing.approvalStatus === "approved") {
           token.id = existing.id;
           token.role = existing.role;
           token.departmentId = existing.departmentId;
@@ -118,7 +163,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         .from(users)
         .where(eq(users.id, userId))
         .limit(1);
-      if (!existing?.active) {
+      if (!existing?.active || existing.approvalStatus !== "approved") {
         delete token.id;
         return token;
       }

@@ -16,6 +16,7 @@ const updateUserSchema = z.object({
   role: z.enum(USER_ROLES).optional(),
   departmentId: z.string().uuid().nullable().optional(),
   active: z.boolean().optional(),
+  approvalStatus: z.enum(["pending", "approved", "rejected"]).optional(),
   resetPassword: z.boolean().optional(),
   password: z.string().min(8).max(72).optional(),
 });
@@ -46,7 +47,10 @@ export async function PATCH(
   }
 
   const nextRole = parsed.data.role ?? existing.role;
-  const nextActive = parsed.data.active ?? existing.active;
+  const nextActive =
+    parsed.data.approvalStatus !== undefined
+      ? parsed.data.approvalStatus === "approved"
+      : (parsed.data.active ?? existing.active);
   const losesAdminAccess =
     existing.role === "admin" &&
     existing.active &&
@@ -59,7 +63,7 @@ export async function PATCH(
     );
   }
 
-  if (parsed.data.active === false && existing.id === admin.user.id) {
+  if (nextActive === false && existing.id === admin.user.id) {
     return NextResponse.json(
       { error: "Bạn không thể tự khóa tài khoản của mình." },
       { status: 400 },
@@ -80,6 +84,12 @@ export async function PATCH(
         ? { departmentId: parsed.data.departmentId }
         : {}),
       ...(parsed.data.active !== undefined ? { active: parsed.data.active } : {}),
+      ...(parsed.data.approvalStatus !== undefined
+        ? {
+            approvalStatus: parsed.data.approvalStatus,
+            active: nextActive,
+          }
+        : {}),
       ...(tempPassword ? { passwordHash: await hashPassword(tempPassword) } : {}),
     })
     .where(eq(users.id, id))
@@ -90,6 +100,7 @@ export async function PATCH(
       role: users.role,
       departmentId: users.departmentId,
       active: users.active,
+      approvalStatus: users.approvalStatus,
     });
 
   return NextResponse.json({

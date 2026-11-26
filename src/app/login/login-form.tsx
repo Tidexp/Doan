@@ -5,8 +5,11 @@ import { signIn } from "next-auth/react";
 import { useRouter, useSearchParams } from "next/navigation";
 
 function errorMessage(code: string | null) {
+  if (code === "ApprovalPending") {
+    return "Yêu cầu của bạn đã được gửi. Vui lòng chờ quản trị viên phê duyệt trước khi đăng nhập.";
+  }
   if (code === "AccessDenied") {
-    return "Email này chưa được cấp tài khoản hoặc đã bị khóa. Liên hệ quản trị viên.";
+    return "Tài khoản này chưa được phê duyệt, đã bị từ chối hoặc bị khóa. Liên hệ quản trị viên nếu bạn cần trợ giúp.";
   }
   if (code === "OAuthAccountNotLinked") {
     return "Email này đã gắn với tài khoản khác. Dùng email/mật khẩu do quản trị viên cấp.";
@@ -44,61 +47,71 @@ export function LoginForm({ googleEnabled }: { googleEnabled: boolean }) {
   }
 
   return (
-    <div className="min-h-screen grid lg:grid-cols-[1.1fr_0.9fr]">
-      <section className="hidden lg:flex flex-col justify-between p-12 bg-[#18231c] text-[#e8efe6]">
-        <p className="text-xs tracking-[0.28em] uppercase text-[#9bb59e]">
-          Knowledge OS
-        </p>
-        <div>
-          <h1 className="text-4xl font-semibold leading-tight max-w-md">
-            Kho tri thức doanh nghiệp, hỏi đáp có trích dẫn.
-          </h1>
-          <p className="mt-4 max-w-md text-[#c5d4c6]">
-            Tài khoản do quản trị viên cấp. Nhân viên đăng nhập bằng email nội bộ
-            hoặc Google (nếu công ty bật).
+    <div className="grid min-h-screen lg:grid-cols-[1.05fr_0.95fr]">
+      <section className="relative hidden flex-col justify-between overflow-hidden bg-[var(--forest)] px-12 py-12 text-[#f4eadc] lg:flex">
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-0 opacity-30"
+          style={{
+            backgroundImage:
+              "repeating-linear-gradient(90deg, transparent, transparent 48px, rgba(244,234,220,0.08) 49px)",
+          }}
+        />
+        <p className="relative kicker text-[#e7c4b0]">Kho nội bộ</p>
+        <div className="relative max-w-lg">
+          <p className="display-title text-5xl leading-[1.12]">
+            Đọc tài liệu công ty như đọc một cuốn sổ tay, không như nói chuyện với chatbot.
+          </p>
+          <p className="mt-6 max-w-md text-sm leading-7 text-[#d7cbb8]">
+            Câu trả lời luôn kèm nguồn. Tài khoản do quản trị viên cấp — đăng nhập
+            bằng email nội bộ hoặc Google nếu công ty bật.
           </p>
         </div>
-        <p className="text-sm text-[#9bb59e]">Knowledge OS · Graph + Vector RAG</p>
+        <p className="relative text-xs tracking-[0.18em] uppercase text-[#c4b49a]">
+          Knowledge OS · Vector + Graph
+        </p>
       </section>
-      <section className="flex items-center justify-center p-8">
-        <form
-          onSubmit={onSubmit}
-          className="w-full max-w-md bg-[var(--bg-elev)] border border-[var(--line)] rounded-2xl p-8 shadow-sm"
-        >
-          <h2 className="text-2xl font-semibold">Đăng nhập</h2>
-          <p className="text-sm text-[var(--muted)] mt-1 mb-6">
-            Dùng email đã được quản trị viên cấp. Nếu tài khoản dùng Google,
-            hãy đăng nhập bằng đúng email đó.
+      <section className="flex items-center justify-center px-6 py-12">
+        <form onSubmit={onSubmit} className="w-full max-w-md">
+          <p className="kicker">Cổng vào</p>
+          <h1 className="display-title mt-2 text-4xl">Đăng nhập</h1>
+          <p className="mt-3 mb-8 text-sm leading-6 text-[var(--text-secondary)]">
+            Dùng email do quản trị viên cấp. Lần đầu với Google sẽ chờ phê duyệt.
           </p>
-          <label className="block text-sm mb-1">Email</label>
+          <label className="mb-1 block text-xs font-semibold uppercase tracking-[0.14em] text-[var(--text-secondary)]">
+            Email
+          </label>
           <input
-            className="w-full mb-4 rounded-lg border border-[var(--line)] bg-white px-3 py-2"
+            className="field mb-4"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             type="email"
             autoComplete="username"
             required
           />
-          <label className="block text-sm mb-1">Mật khẩu</label>
+          <label className="mb-1 block text-xs font-semibold uppercase tracking-[0.14em] text-[var(--text-secondary)]">
+            Mật khẩu
+          </label>
           <input
-            className="w-full mb-4 rounded-lg border border-[var(--line)] bg-white px-3 py-2"
+            className="field mb-5"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             type="password"
             autoComplete="current-password"
             required
           />
-          {error ? <p className="text-sm text-[var(--danger)] mb-3">{error}</p> : null}
-          <button
-            disabled={loading}
-            className="w-full rounded-lg bg-[var(--accent)] text-white py-2.5 font-medium disabled:opacity-60"
-          >
-            {loading ? "Đang vào..." : "Vào hệ thống"}
+          {error ? (
+            <p className="mb-4 border border-[var(--danger)] bg-[var(--danger-light)] px-3 py-2 text-sm text-[var(--danger)]">
+              {error}
+            </p>
+          ) : null}
+          <button disabled={loading} className="btn-primary w-full">
+            {loading ? "Đang mở sổ..." : "Vào hệ thống"}
           </button>
           {googleEnabled ? (
             <button
               type="button"
-              className="w-full mt-3 rounded-lg border border-[var(--line)] py-2.5"
+              className="btn-ghost mt-3 w-full"
               onClick={() => signIn("google", { callbackUrl: "/documents" })}
             >
               Đăng nhập Google

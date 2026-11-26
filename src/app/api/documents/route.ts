@@ -1,21 +1,40 @@
 import { NextResponse } from "next/server";
-import { desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, exists, or, sql } from "drizzle-orm";
+import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { auth } from "@/auth";
-import { listAccessibleSourceIds } from "@/lib/auth/permissions";
+import { canAccessSource } from "@/lib/auth/permissions";
 import { db } from "@/lib/db";
+import { env } from "@/lib/env";
 import { departments, sourcePermissions, sources, users } from "@/lib/db/schema";
 import { enqueueDocumentJob } from "@/lib/queue/queues";
 
 export const runtime = "nodejs";
 
-const ALLOWED = new Set([
-  "application/pdf",
-  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  "text/markdown",
-  "text/plain",
-]);
+// UTF-8 text without NUL bytes. The sample stops 4 bytes early so a multi-byte
+// character cut at the boundary is not mistaken for invalid encoding.
+const looksLikeText = (buffer: Buffer) => {
+  const sample = buffer.subarray(0, 8192);
+  if (sample.includes(0)) return false;
+  const decoded = sample.subarray(0, Math.max(0, sample.length - 4)).toString("utf8");
+  return !decoded.includes("�");
+};
+
+// Extension decides the type; magic bytes confirm the content matches it.
+const FILE_KINDS: Record<string, { mimeType: string; check: (buffer: Buffer) => boolean }> = {
+  ".pdf": {
+    mimeType: "application/pdf",
+    check: (buffer) => buffer.subarray(0, 1024).includes("%PDF-"),
+  },
+  ".docx": {
+    mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    check: (buffer) => buffer.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04])),
+  },
+  ".md": { mimeType: "text/markdown", check: looksLikeText },
+  ".markdown": { mimeType: "text/markdown", check: looksLikeText },
+  ".txt": { mimeType: "text/plain", check: looksLikeText },
+};
 
 export async function GET() {
   const session = await auth();
@@ -23,30 +42,66 @@ export async function GET() {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const ids = await listAccessibleSourceIds(session.user);
-  if (ids.length === 0) return NextResponse.json({ sources: [] });
+  const [rows, departmentRows] = await Promise.all([
+    db
+      .select({
+        id: sources.id,
+        title: sources.title,
+        status: sources.status,
+        mimeType: sources.mimeType,
+        version: sources.version,
+        pageCount: sources.pageCount,
+        chunkCount: sources.chunkCount,
+        errorMessage: sources.errorMessage,
+        createdAt: sources.createdAt,
+        departmentName: departments.name,
+        uploaderId: users.id,
+        uploaderName: users.name,
+      })
+      .from(sources)
+      .leftJoin(departments, eq(departments.id, sources.departmentId))
+      .leftJoin(users, eq(users.id, sources.uploadedBy))
+      .where(
+        session.user.role === "admin"
+          ? undefined
+          : or(
+              eq(sources.uploadedBy, session.user.id),
+              ...(session.user.departmentId
+                ? [
+                    eq(sources.departmentId, session.user.departmentId),
+                    exists(
+                      db
+                        .select({ one: sql`1` })
+                        .from(sourcePermissions)
+                        .where(
+                          and(
+                            eq(sourcePermissions.sourceId, sources.id),
+                            eq(
+                              sourcePermissions.departmentId,
+                              session.user.departmentId,
+                            ),
+                          ),
+                        ),
+                    ),
+                  ]
+                : []),
+            ),
+      )
+      .orderBy(desc(sources.createdAt)),
+    db
+      .select({ id: departments.id, name: departments.name })
+      .from(departments),
+  ]);
 
-  const rows = await db
-    .select({
-      id: sources.id,
-      title: sources.title,
-      status: sources.status,
-      mimeType: sources.mimeType,
-      version: sources.version,
-      pageCount: sources.pageCount,
-      chunkCount: sources.chunkCount,
-      errorMessage: sources.errorMessage,
-      createdAt: sources.createdAt,
-      departmentName: departments.name,
-      uploaderName: users.name,
-    })
-    .from(sources)
-    .leftJoin(departments, eq(departments.id, sources.departmentId))
-    .leftJoin(users, eq(users.id, sources.uploadedBy))
-    .where(inArray(sources.id, ids))
-    .orderBy(desc(sources.createdAt));
-
-  return NextResponse.json({ sources: rows });
+  return NextResponse.json({
+    sources: rows,
+    departments: departmentRows,
+    user: {
+      id: session.user.id,
+      role: session.user.role,
+      name: session.user.name ?? "",
+    },
+  });
 }
 
 export async function POST(request: Request) {
@@ -74,25 +129,58 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Missing file" }, { status: 400 });
   }
 
-  const mimeType = file.type || "application/octet-stream";
-  const name = file.name.toLowerCase();
-  const okExt =
-    name.endsWith(".pdf") ||
-    name.endsWith(".docx") ||
-    name.endsWith(".md") ||
-    name.endsWith(".txt");
-  if (!ALLOWED.has(mimeType) && !okExt) {
+  const maxBytes = env().MAX_UPLOAD_MB * 1024 * 1024;
+  if (file.size === 0) {
+    return NextResponse.json({ error: "Tệp rỗng." }, { status: 400 });
+  }
+  if (file.size > maxBytes) {
     return NextResponse.json(
-      { error: "Chỉ hỗ trợ PDF, DOCX, Markdown." },
+      { error: `Tệp vượt quá giới hạn ${env().MAX_UPLOAD_MB} MB.` },
+      { status: 413 },
+    );
+  }
+
+  const ext = path.extname(file.name).toLowerCase();
+  const kind = FILE_KINDS[ext];
+  if (!kind) {
+    return NextResponse.json(
+      { error: "Chỉ hỗ trợ PDF, DOCX, Markdown (.md) và văn bản (.txt)." },
       { status: 400 },
     );
   }
 
-  const uploadDir = process.env.UPLOAD_DIR ?? "./uploads";
+  const buffer = Buffer.from(await file.arrayBuffer());
+  if (!kind.check(buffer)) {
+    return NextResponse.json(
+      { error: `Nội dung tệp không đúng định dạng ${ext.slice(1).toUpperCase()}.` },
+      { status: 400 },
+    );
+  }
+
+  // Same bytes already uploaded? Point the user at it instead of processing twice.
+  const contentHash = createHash("sha256").update(buffer).digest("hex");
+  const [existing] = await db
+    .select({ id: sources.id, title: sources.title })
+    .from(sources)
+    .where(eq(sources.contentHash, contentHash))
+    .limit(1);
+  if (existing) {
+    const visible = await canAccessSource(session.user, existing.id);
+    return NextResponse.json(
+      {
+        error: visible
+          ? `Tài liệu này đã có trong hệ thống: "${existing.title}".`
+          : "Một tài liệu có nội dung giống hệt đã tồn tại trong hệ thống.",
+        ...(visible ? { existingId: existing.id } : {}),
+      },
+      { status: 409 },
+    );
+  }
+
+  const uploadDir = env().UPLOAD_DIR;
   await mkdir(uploadDir, { recursive: true });
   const storedName = `${crypto.randomUUID()}-${file.name.replace(/[^\w.\-]+/g, "_")}`;
   const filePath = path.join(uploadDir, storedName);
-  const buffer = Buffer.from(await file.arrayBuffer());
   await writeFile(filePath, buffer);
 
   const [source] = await db
@@ -100,7 +188,8 @@ export async function POST(request: Request) {
     .values({
       title: file.name.replace(/\.[^.]+$/, ""),
       fileUrl: path.resolve(filePath),
-      mimeType: okExt && name.endsWith(".md") ? "text/markdown" : mimeType,
+      mimeType: kind.mimeType,
+      contentHash,
       uploadedBy: session.user.id,
       departmentId: departmentId || session.user.departmentId,
       status: "queued",

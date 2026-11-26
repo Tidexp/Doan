@@ -1,19 +1,159 @@
 import pLimit from "p-limit";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { documentChunks } from "@/lib/db/schema";
+import { documentChunks, type ChunkMetadata } from "@/lib/db/schema";
 import { setSourceStatus, timedStep } from "@/lib/db/logger";
 import { env, hasGemini, hasNeo4j } from "@/lib/env";
-import { ensureGraphIndexes } from "@/lib/graph/client";
-import { upsertGraphBatch, type GraphPayload } from "@/lib/graph/queries";
-import { detectCrossDocumentConflicts } from "@/lib/graph/cross-document-conflicts";
-import { chunkByHeading } from "./chunk";
+import { ensureGraphIndexes, getNeo4j } from "@/lib/graph/client";
+import {
+  deleteGraphBySourceId,
+  upsertGraphBatch,
+  type GraphPayload,
+} from "@/lib/graph/queries";
+import { detectConflicts, type InChunkConflict } from "@/lib/graph/cross-document-conflicts";
+import { chunkDocument, hashContent, type TextChunk } from "./chunk";
 import { flagNearDuplicates } from "./dedup";
-import { embedText } from "./embeddings";
-import { extractGraphFromChunk, emptyExtraction } from "./extract";
+import { embedMany } from "./embeddings";
+import { extractGraphFromChunk } from "./extract";
 import { parseDocument } from "./parse";
 
 const INSERT_BATCH = 100;
+// Each 3072-dim vector is ~40 KB of SQL text; keep UPDATE statements modest.
+const EMBED_UPDATE_BATCH = 40;
+
+type PreparedChunk = TextChunk & {
+  manuallyEdited?: boolean;
+  originalHash?: string;
+  embedding?: number[];
+};
+
+function toVectorLiteral(values: number[]) {
+  return `[${values.join(",")}]`;
+}
+
+/** Write many embeddings with one UPDATE … FROM (VALUES …) per batch. */
+export async function updateEmbeddings(rows: { id: string; embedding: number[] }[]) {
+  for (let i = 0; i < rows.length; i += EMBED_UPDATE_BATCH) {
+    const slice = rows.slice(i, i + EMBED_UPDATE_BATCH);
+    const values = sql.join(
+      slice.map((row) => sql`(${row.id}::uuid, ${toVectorLiteral(row.embedding)}::vector)`),
+      sql`, `,
+    );
+    await db.execute(sql`
+      UPDATE document_chunks AS d
+      SET embedding = v.embedding
+      FROM (VALUES ${values}) AS v(id, embedding)
+      WHERE d.id = v.id`);
+  }
+}
+
+function wordSet(text: string) {
+  return new Set(text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
+}
+
+/**
+ * Whether an edit that no longer matches by hash still covers roughly the same
+ * text as the new chunk; chunk boundaries move when the chunker changes.
+ */
+function sameRegion(edited: string, fresh: string) {
+  const ratio = edited.length / Math.max(1, fresh.length);
+  if (ratio < 0.6 || ratio > 1.6) return false;
+  const a = wordSet(edited);
+  const b = wordSet(fresh);
+  let shared = 0;
+  for (const word of b) if (a.has(word)) shared++;
+  return shared / Math.max(1, b.size) >= 0.7;
+}
+
+/**
+ * Re-apply manual edits and reuse previous embeddings.
+ * - Edits are matched by the hash of the chunk they replaced, so a changed
+ *   document never attaches an edit to the wrong chunk.
+ * - Embeddings are reused whenever content is byte-identical, which makes
+ *   retries and re-processing nearly free.
+ */
+async function reconcileWithPrevious(sourceId: string, chunks: TextChunk[]) {
+  const previous = await db
+    .select({
+      content: documentChunks.content,
+      metadata: documentChunks.metadata,
+      embedding: documentChunks.embedding,
+    })
+    .from(documentChunks)
+    .where(eq(documentChunks.sourceId, sourceId));
+
+  const embeddingByHash = new Map<string, number[]>();
+  const edits: (typeof previous)[number][] = [];
+
+  for (const row of previous) {
+    if (row.embedding) {
+      embeddingByHash.set(row.metadata.contentHash ?? hashContent(row.content), row.embedding);
+    }
+    if (row.metadata.manuallyEdited) edits.push(row);
+  }
+
+  // 1) Exact: the edit replaced a generated chunk whose text is unchanged.
+  // 2) Fuzzy: chunk boundaries moved (chunker change, source tweak) but the edit
+  //    still covers roughly the same text; prefer the same position.
+  const editFor = new Map<number, (typeof previous)[number]>();
+  const unmatched: typeof edits = [];
+  for (const edit of edits) {
+    const target = edit.metadata.originalHash
+      ? chunks.find((c) => c.contentHash === edit.metadata.originalHash && !editFor.has(c.chunkIndex))
+      : undefined;
+    if (target) editFor.set(target.chunkIndex, edit);
+    else unmatched.push(edit);
+  }
+  let lost = 0;
+  for (const edit of unmatched) {
+    const candidates = chunks.filter(
+      (c) => !editFor.has(c.chunkIndex) && sameRegion(edit.content, c.content),
+    );
+    const target =
+      candidates.find((c) => c.chunkIndex === edit.metadata.chunkIndex) ?? candidates[0];
+    if (target) editFor.set(target.chunkIndex, edit);
+    else lost++;
+  }
+  if (lost) {
+    console.warn(
+      `[${sourceId}] ${lost} manual edit(s) no longer match any chunk after re-chunking and were not restored.`,
+    );
+  }
+
+  const prepared: PreparedChunk[] = chunks.map((chunk) => {
+    const edit = editFor.get(chunk.chunkIndex);
+    const base: PreparedChunk = edit
+      ? {
+          ...chunk,
+          content: edit.content,
+          heading: edit.metadata.heading,
+          tokenCount: edit.metadata.tokenCount,
+          contentHash: hashContent(edit.content),
+          originalHash: chunk.contentHash,
+          manuallyEdited: true,
+        }
+      : chunk;
+    return { ...base, embedding: embeddingByHash.get(base.contentHash) };
+  });
+  const restoredEdits = editFor.size;
+
+  return { prepared, restoredEdits, reused: prepared.filter((c) => c.embedding).length };
+}
+
+function metadataFor(chunk: PreparedChunk): ChunkMetadata {
+  return {
+    chunkIndex: chunk.chunkIndex,
+    heading: chunk.heading,
+    ...(chunk.headingPath ? { headingPath: chunk.headingPath } : {}),
+    ...(chunk.pageStart ? { pageStart: chunk.pageStart, pageEnd: chunk.pageEnd } : {}),
+    tokenCount: chunk.tokenCount,
+    contentHash: chunk.contentHash,
+    ...(chunk.manuallyEdited
+      ? { manuallyEdited: true, originalHash: chunk.originalHash }
+      : {}),
+    ...(!chunk.embedding && !hasGemini() ? { indexingStatus: "unavailable" as const } : {}),
+  };
+}
 
 export async function processSource(sourceId: string) {
   const source = await db.query.sources.findFirst({
@@ -28,111 +168,130 @@ export async function processSource(sourceId: string) {
       parseDocument(source.fileUrl, source.mimeType),
     );
 
-    const chunks = await timedStep(sourceId, "chunk", async () => {
-      const result = chunkByHeading(parsed.text);
-      if (result.length === 0) {
-        throw new Error("No chunks produced from document");
+    const { prepared, restoredEdits, reused } = await timedStep(sourceId, "chunk", async () => {
+      const chunks = chunkDocument(parsed.text, { pages: parsed.pages });
+      if (chunks.length === 0) {
+        throw new Error("Không trích xuất được nội dung văn bản nào từ tài liệu.");
       }
-      return result;
+      return reconcileWithPrevious(sourceId, chunks);
     });
 
-    await timedStep(sourceId, "insert_chunks", async () => {
-      await db.delete(documentChunks).where(eq(documentChunks.sourceId, sourceId));
-      for (let i = 0; i < chunks.length; i += INSERT_BATCH) {
-        const slice = chunks.slice(i, i + INSERT_BATCH);
-        await db.insert(documentChunks).values(
-          slice.map((chunk) => ({
-            sourceId,
-            content: chunk.content,
-            metadata: {
-              chunkIndex: chunk.chunkIndex,
-              heading: chunk.heading,
-              tokenCount: chunk.tokenCount,
-            },
-          })),
-        );
-      }
-    });
-
-    const stored = await db
-      .select({ id: documentChunks.id, content: documentChunks.content })
-      .from(documentChunks)
-      .where(eq(documentChunks.sourceId, sourceId));
+    const stored = await timedStep(
+      sourceId,
+      "insert_chunks",
+      () =>
+        db.transaction(async (tx) => {
+          await tx.delete(documentChunks).where(eq(documentChunks.sourceId, sourceId));
+          const ids: { id: string; content: string; hasEmbedding: boolean }[] = [];
+          for (let i = 0; i < prepared.length; i += INSERT_BATCH) {
+            const slice = prepared.slice(i, i + INSERT_BATCH);
+            const rows = await tx
+              .insert(documentChunks)
+              .values(
+                slice.map((chunk) => ({
+                  sourceId,
+                  content: chunk.content,
+                  embedding: chunk.embedding ?? null,
+                  metadata: metadataFor(chunk),
+                })),
+              )
+              .returning({ id: documentChunks.id, content: documentChunks.content });
+            rows.forEach((row, index) =>
+              ids.push({ ...row, hasEmbedding: Boolean(slice[index].embedding) }),
+            );
+          }
+          return ids;
+        }),
+      { chunks: prepared.length, restoredEdits, reusedEmbeddings: reused },
+    );
 
     await setSourceStatus(sourceId, "processing", {
       pageCount: parsed.pageCount ?? null,
       chunkCount: stored.length,
     });
 
-    const concurrency = env().EMBED_CONCURRENCY;
-    const limit = pLimit(concurrency);
-
-    const processed = await timedStep(
-      sourceId,
-      "embed_and_extract",
-      () =>
-        Promise.all(
-          stored.map((chunk) =>
-            limit(async () => {
-              const [embedding, extraction] = await Promise.all([
-                hasGemini() ? embedText(chunk.content) : Promise.resolve(null),
-                hasGemini() && hasNeo4j()
-                  ? extractGraphFromChunk(chunk.content)
-                  : Promise.resolve(emptyExtraction),
-              ]);
-              return { chunkId: chunk.id, embedding, extraction };
-            }),
-          ),
-        ),
-      { chunks: stored.length, concurrency },
-    );
-
-    const withVectors = processed.filter((p) => p.embedding);
-    if (withVectors.length) {
-      await timedStep(sourceId, "update_embeddings", async () => {
-        await Promise.all(
-          withVectors.map((row) =>
-            db
-              .update(documentChunks)
-              .set({ embedding: row.embedding! })
-              .where(eq(documentChunks.id, row.chunkId)),
-          ),
-        );
-      });
+    const missing = stored.filter((chunk) => !chunk.hasEmbedding);
+    if (hasGemini() && missing.length) {
+      await timedStep(
+        sourceId,
+        "embed",
+        async () => {
+          const vectors = await embedMany(missing.map((chunk) => chunk.content));
+          await updateEmbeddings(
+            missing.map((chunk, index) => ({ id: chunk.id, embedding: vectors[index] })),
+          );
+        },
+        { chunks: missing.length },
+      );
     }
 
     await setSourceStatus(sourceId, "vector_ready");
 
-    const graphPayloads: GraphPayload[] = processed
-      .filter(
-        (p) =>
-          p.extraction.entities.length ||
-          p.extraction.relations.length ||
-          p.extraction.conflicts.length,
-      )
-      .map((p) => ({
-        sourceId,
-        chunkId: p.chunkId,
-        ...p.extraction,
-      }));
-
+    const config = env();
     if (hasNeo4j()) {
-      await timedStep(sourceId, "graph_write", async () => {
-        await ensureGraphIndexes();
-        await upsertGraphBatch(graphPayloads);
-      });
-      await setSourceStatus(sourceId, "graph_ready");
+      // The graph only enriches retrieval: if Neo4j is unreachable the document
+      // is still searchable, so never fail the whole source over it.
+      try {
+        await getNeo4j()!.verifyConnectivity();
+        let inChunkConflicts: InChunkConflict[] = [];
+        if (hasGemini() && config.ENABLE_GRAPH_EXTRACTION) {
+          const limit = pLimit(config.EXTRACT_CONCURRENCY);
+          const payloads = await timedStep(
+            sourceId,
+            "extract_graph",
+            async () => {
+              const results = await Promise.all(
+                stored.map((chunk) =>
+                  limit(async () => {
+                    try {
+                      return { chunkId: chunk.id, ...(await extractGraphFromChunk(chunk.content)) };
+                    } catch (error) {
+                      // One bad chunk should not fail the whole document.
+                      console.warn(`Graph extraction failed for chunk ${chunk.id}:`, error);
+                      return null;
+                    }
+                  }),
+                ),
+              );
+              return results.filter(
+                (p): p is NonNullable<typeof p> =>
+                  Boolean(
+                    p &&
+                      (p.entities.length || p.relations.length || p.conflicts.length || p.facts.length),
+                  ),
+              );
+            },
+            { chunks: stored.length },
+          );
 
-      // Optional: Detect cross-document conflicts (can be slow/expensive)
-      // Enable by setting ENABLE_CROSS_DOCUMENT_CONFLICTS=true in .env
-      if (process.env.ENABLE_CROSS_DOCUMENT_CONFLICTS === "true") {
-        await timedStep(sourceId, "cross_document_conflicts", async () => {
-          await detectCrossDocumentConflicts(sourceId);
-        });
+          await timedStep(sourceId, "graph_write", async () => {
+            await ensureGraphIndexes();
+            // Chunk ids changed: drop the previous graph for this document first.
+            await deleteGraphBySourceId(sourceId);
+            await upsertGraphBatch(
+              payloads.map<GraphPayload>((payload) => ({ sourceId, ...payload })),
+            );
+          });
+          inChunkConflicts = payloads.flatMap((p) =>
+            p.conflicts.map((c) => ({ chunkId: p.chunkId, ...c })),
+          );
+        }
+        await setSourceStatus(sourceId, "graph_ready");
+
+        if (process.env.ENABLE_CROSS_DOCUMENT_CONFLICTS !== "false") {
+          await timedStep(sourceId, "detect_conflicts", () =>
+            detectConflicts(sourceId, inChunkConflicts),
+          );
+        }
+      } catch (error) {
+        const reason = error instanceof Error ? error.message.split("\n")[0] : String(error);
+        console.warn(`[${sourceId}] Graph step skipped: ${reason}`);
       }
     }
 
-    await timedStep(sourceId, "dedup", () => flagNearDuplicates(sourceId));
+    if (hasGemini()) {
+      await timedStep(sourceId, "dedup", () => flagNearDuplicates(sourceId));
+    }
     await setSourceStatus(sourceId, "completed");
   } catch (error) {
     await setSourceStatus(sourceId, "failed", {

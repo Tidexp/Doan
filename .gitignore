@@ -41,3 +41,8 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+/.next-*/
+
+# generated evaluation output
+/eval/results-*.json
+/eval/pipeline-*.csv

@@ -20,10 +20,22 @@ export type ExtractedConflict = {
   reason: string;
 };
 
+/** A checkable statement: "<subject> has <attribute> = <value>" (e.g. nghỉ phép năm / số ngày / 12 ngày). */
+export type ExtractedFact = {
+  subject: string;
+  attribute: string;
+  value: string;
+  /** Normalised keys used to line facts up across documents. */
+  subjectKey: string;
+  attributeKey: string;
+  valueKey: string;
+};
+
 export type ExtractionResult = {
   entities: ExtractedEntity[];
   relations: ExtractedRelation[];
   conflicts: ExtractedConflict[];
+  facts: ExtractedFact[];
 };
 
 function canonicalize(label: string) {
@@ -34,10 +46,22 @@ function canonicalize(label: string) {
     .trim();
 }
 
+/** Accent- and case-insensitive key so "Nghỉ phép năm" and "nghi phep nam" line up. */
+export function factKey(text: string) {
+  return text
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .replace(/đ/gi, "d")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}%]+/gu, " ")
+    .trim();
+}
+
 const EMPTY: ExtractionResult = {
   entities: [],
   relations: [],
   conflicts: [],
+  facts: [],
 };
 
 export async function extractGraphFromChunk(
@@ -48,7 +72,8 @@ Return JSON only:
 {
   "entities": [{"label":"...", "type":"PERSON|ORG|POLICY|CONCEPT|SYSTEM|PLACE|OTHER"}],
   "relations": [{"from":"entity label", "to":"entity label", "predicate":"short verb phrase"}],
-  "conflicts": [{"left":"specific claim or value from text", "right":"contradicting claim or value from text", "reason":"brief explanation"}]
+  "conflicts": [{"left":"specific claim or value from text", "right":"contradicting claim or value from text", "reason":"brief explanation"}],
+  "facts": [{"subject":"what the rule/figure is about", "attribute":"which property", "value":"the stated value"}]
 }
 Rules:
 - Max 15 entities.
@@ -56,6 +81,10 @@ Rules:
 - Relations must use entity labels that appear in entities.
 - For conflicts: extract the EXACT contradicting statements or values as they appear in the text. Do not leave them null.
 - Example conflict: {"left":"Mã SV: 20110001", "right":"Mã SV: 20110002", "reason":"Mâu thuẫn về mã sinh viên"}
+- Facts: max 15 concrete, checkable statements (numbers, durations, dates, amounts, thresholds, owners, deadlines, yes/no rules).
+  Use short, generic subject and attribute names in the document's language so the same fact in another document gets the same names.
+  Example: {"subject":"nghỉ phép năm","attribute":"số ngày","value":"12 ngày làm việc"}, {"subject":"phiếu xuất kho","attribute":"người phê duyệt","value":"trưởng bộ phận"}.
+  Skip vague statements.
 
 Chunk:
 """${content.slice(0, 6000)}"""`;
@@ -66,6 +95,7 @@ Chunk:
     entities?: Array<{ label?: string; type?: string }>;
     relations?: Array<{ from?: string; to?: string; predicate?: string }>;
     conflicts?: Array<{ left?: string; right?: string; reason?: string }>;
+    facts?: Array<{ subject?: string; attribute?: string; value?: string }>;
   }>(text);
 
   const entities = (parsed.entities ?? [])
@@ -97,7 +127,23 @@ Chunk:
     }))
     .filter((c) => c.left && c.right && c.left !== "null" && c.right !== "null");
 
-  return { entities, relations, conflicts };
+  const facts = (parsed.facts ?? [])
+    .slice(0, 15)
+    .map((f) => ({
+      subject: (f.subject ?? "").trim().slice(0, 120),
+      attribute: (f.attribute ?? "").trim().slice(0, 120),
+      value: (f.value ?? "").trim().slice(0, 300),
+    }))
+    .filter((f) => f.subject && f.attribute && f.value && f.value !== "null")
+    .map((f) => ({
+      ...f,
+      subjectKey: factKey(f.subject),
+      attributeKey: factKey(f.attribute),
+      valueKey: factKey(f.value),
+    }))
+    .filter((f) => f.subjectKey && f.attributeKey && f.valueKey);
+
+  return { entities, relations, conflicts, facts };
 }
 
 export async function extractMany(

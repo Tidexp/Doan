@@ -1,6 +1,7 @@
 import { Worker } from "bullmq";
 import { DOCUMENT_QUEUE, getRedis } from "./queues";
 import { processSource } from "@/lib/rag/pipeline";
+import { markChunkIndexingFailed, reindexChunk } from "@/lib/rag/reindex-chunk";
 
 export function startDocumentWorker() {
   console.log("Connecting to Redis...");
@@ -8,13 +9,20 @@ export function startDocumentWorker() {
   const worker = new Worker(
     DOCUMENT_QUEUE,
     async (job) => {
-      const sourceId = String(job.data.sourceId);
-      console.log(`Processing document: ${sourceId}`);
-      console.time(`job:${sourceId}`);
-      try {
-        await processSource(sourceId);
-      } finally {
-        console.timeEnd(`job:${sourceId}`);
+      if (job.name === "reindex-chunk") {
+        const sourceId = String(job.data.sourceId);
+        const chunkId = String(job.data.chunkId);
+        console.log(`Reindexing edited chunk: ${chunkId}`);
+        await reindexChunk(sourceId, chunkId);
+      } else {
+        const sourceId = String(job.data.sourceId);
+        console.log(`Processing document: ${sourceId}`);
+        console.time(`job:${sourceId}`);
+        try {
+          await processSource(sourceId);
+        } finally {
+          console.timeEnd(`job:${sourceId}`);
+        }
       }
     },
     {
@@ -31,6 +39,17 @@ export function startDocumentWorker() {
 
   worker.on("failed", (job, err) => {
     console.error("✗ Document job failed:", job?.id, err.message);
+    if (
+      job?.name === "reindex-chunk" &&
+      job.attemptsMade >= (job.opts.attempts ?? 1)
+    ) {
+      void markChunkIndexingFailed(
+        String(job.data.sourceId),
+        String(job.data.chunkId),
+      ).catch((error: unknown) => {
+        console.error("Could not mark chunk indexing as failed:", error);
+      });
+    }
   });
 
   worker.on("completed", (job) => {

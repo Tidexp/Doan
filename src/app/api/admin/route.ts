@@ -2,9 +2,9 @@ import { NextResponse } from "next/server";
 import { desc, eq } from "drizzle-orm";
 import { auth } from "@/auth";
 import { db } from "@/lib/db";
+import { listConflicts, listDuplicatePairs } from "@/lib/quality";
 import {
   departments,
-  duplicateFlags,
   processingLogs,
   sources,
   users,
@@ -16,7 +16,7 @@ export async function GET() {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
-  const [userRows, deptRows, logs, dups, sourceRows] = await Promise.all([
+  const [userRows, deptRows, logs, dups, conflicts, sourceRows] = await Promise.all([
     db
       .select({
         id: users.id,
@@ -24,6 +24,7 @@ export async function GET() {
         email: users.email,
         role: users.role,
         active: users.active,
+        approvalStatus: users.approvalStatus,
         departmentId: users.departmentId,
         departmentName: departments.name,
       })
@@ -35,7 +36,8 @@ export async function GET() {
       .from(processingLogs)
       .orderBy(desc(processingLogs.createdAt))
       .limit(50),
-    db.select().from(duplicateFlags).limit(50),
+    listDuplicatePairs(),
+    listConflicts(),
     db
       .select({
         id: sources.id,
@@ -52,6 +54,7 @@ export async function GET() {
     departments: deptRows,
     logs,
     duplicates: dups,
+    conflicts,
     sources: sourceRows,
   });
 }
