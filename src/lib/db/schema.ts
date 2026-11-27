@@ -36,6 +36,8 @@ export type ChunkMetadata = {
   originalHash?: string;
   indexingStatus?: "pending" | "failed" | "unavailable";
   manuallyEdited?: boolean;
+  /** "provider:model" that produced the embedding; vectors from different models are not comparable. */
+  embeddingModel?: string;
 };
 
 export type RetrievalTrace = {

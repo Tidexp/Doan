@@ -54,6 +54,20 @@ docker compose -f docker-compose.selfhost.yml ps
 docker compose -f docker-compose.selfhost.yml logs -f worker
 ```
 
+## Chuyển đổi cloud ⇄ local
+
+Chỉ cần sửa một dòng `LLM_PROVIDER` trong file env tương ứng:
+
+| Bản chạy | File | Lệnh áp dụng |
+|---|---|---|
+| Docker (cổng 3200) | `.env.selfhost` | `docker compose -f docker-compose.selfhost.yml --env-file .env.selfhost up -d` |
+| Dev (cổng 3000) | `.env` | Khởi động lại `npm run dev` và `npm run worker` |
+
+- `LLM_PROVIDER=local`: dùng Ollama. Bản dev gọi Ollama của stack Docker qua `127.0.0.1:11434`.
+- `LLM_PROVIDER=gemini`: dùng Gemini, cần `GEMINI_API_KEY`; bật OCR cho PDF scan.
+- Sau khi đổi, vào **Quản trị → Model AI**: khung này cho biết bao nhiêu tài liệu còn vector của model cũ và có nút **"Xử lý lại N tài liệu"**. Từng tài liệu cũng có nút **"Xử lý lại"** ở góc phải tiêu đề trang chi tiết (admin hoặc người tải lên).
+- Mỗi đoạn lưu tên model đã tạo vector (`embeddingModel`), nên khi xử lý lại, vector chỉ được dùng lại nếu cùng model; đổi model thì tạo mới toàn bộ. Các đoạn đã sửa tay vẫn được giữ.
+
 ## Chạy chế độ nội bộ mà không dùng Docker
 
 Cài [Ollama](https://ollama.com), tải model rồi thêm vào `.env`:
@@ -77,7 +91,7 @@ LOCAL_EMBEDDING_MODEL=bge-m3
 
 ## Lưu ý vận hành
 
-- **Đổi nhà cung cấp phải xử lý lại toàn bộ tài liệu**: vector Gemini và vector bge-m3 không so sánh được với nhau. Sau khi chuyển, bấm "Xử lý lại" từng tài liệu (hoặc nạp lại).
+- **Đổi nhà cung cấp phải xử lý lại toàn bộ tài liệu**: vector Gemini và vector bge-m3 không so sánh được với nhau. Dùng nút xử lý lại hàng loạt trong trang Quản trị.
 - Sao lưu: dữ liệu nằm trong các volume `pgdata`, `neo4jdata`, `uploads`. Ví dụ sao lưu PostgreSQL:
 
 ```powershell

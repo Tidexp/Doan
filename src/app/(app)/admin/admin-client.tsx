@@ -2,14 +2,17 @@
 
 import Link from "next/link";
 import { FormEvent, useMemo, useState } from "react";
+import type { AiStatus } from "@/lib/ai-status";
 import {
   AlertCircle,
   AlertTriangle,
   Building2,
   Check,
   Clock3,
+  Cpu,
   FileSpreadsheet,
   Plus,
+  RefreshCw,
   Search,
   ShieldCheck,
   UserPlus,
@@ -100,8 +103,16 @@ function approvalStyle(user: AdminUser) {
   return "bg-(--success-light) text-(--success) ring-(--success)/15";
 }
 
-export default function AdminPage({ initialData }: { initialData: AdminPayload }) {
+export default function AdminPage({
+  initialData,
+  ai,
+}: {
+  initialData: AdminPayload;
+  ai: AiStatus;
+}) {
   const [data, setData] = useState<AdminPayload | null>(initialData);
+  const [staleDocuments, setStaleDocuments] = useState(ai.staleDocuments);
+  const [reprocessingAll, setReprocessingAll] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [saving, setSaving] = useState(false);
@@ -265,6 +276,35 @@ export default function AdminPage({ initialData }: { initialData: AdminPayload }
     }
   }
 
+  const reprocessAll = async (scope: "stale" | "all") => {
+    const question =
+      scope === "all"
+        ? "Xử lý lại TẤT CẢ tài liệu bằng model hiện tại? Việc này có thể mất nhiều thời gian."
+        : `Xử lý lại ${staleDocuments} tài liệu đang dùng vector của model khác?`;
+    if (!window.confirm(question)) return;
+    setReprocessingAll(true);
+    setError("");
+    try {
+      const response = await fetch("/api/documents/reprocess-all", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ scope }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error ?? "Không thể xử lý lại tài liệu.");
+      setNotice(
+        result.queued
+          ? `Đã đưa ${result.queued} tài liệu vào hàng đợi xử lý lại. Theo dõi tiến độ ở trang Tài liệu.`
+          : "Không có tài liệu nào cần xử lý lại.",
+      );
+      if (result.queued) setStaleDocuments(0);
+    } catch (reprocessError) {
+      setError(reprocessError instanceof Error ? reprocessError.message : "Không thể xử lý lại tài liệu.");
+    } finally {
+      setReprocessingAll(false);
+    }
+  };
+
   const pendingCount =
     data?.users.filter((user) => user.approvalStatus === "pending").length ?? 0;
   const activeCount =
@@ -334,6 +374,53 @@ export default function AdminPage({ initialData }: { initialData: AdminPayload }
           <span>{notice}</span>
         </div>
       ) : null}
+
+      <section
+        aria-label="Model AI"
+        className="flex flex-col gap-4 rounded-2xl border border-(--line) bg-(--bg-elev) p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5"
+      >
+        <div className="flex items-start gap-3">
+          <span className="rounded-xl bg-(--accent-light) p-2.5 text-(--accent)">
+            <Cpu size={19} />
+          </span>
+          <div className="min-w-0">
+            <h2 className="font-semibold">
+              Model AI:{" "}
+              {ai.provider === "local" ? "Nội bộ (Ollama)" : "Cloud (Gemini)"}
+            </h2>
+            <p className="mt-1 text-sm text-(--muted)">
+              Trả lời: <code>{ai.chatModel}</code> · Vector: <code>{ai.embeddingModel}</code>
+            </p>
+            <p className={`mt-1 text-sm ${staleDocuments ? "text-(--warning)" : "text-(--muted)"}`}>
+              {staleDocuments
+                ? `${staleDocuments} tài liệu còn vector của model khác, cần xử lý lại để tìm kiếm đúng.`
+                : "Mọi tài liệu đã dùng model hiện tại. Đổi model bằng LLM_PROVIDER trong file env."}
+            </p>
+          </div>
+        </div>
+        <div className="flex shrink-0 flex-wrap gap-2">
+          {staleDocuments ? (
+            <button
+              type="button"
+              disabled={reprocessingAll}
+              onClick={() => void reprocessAll("stale")}
+              className="inline-flex items-center gap-2 rounded-xl bg-(--accent) px-3 py-2 text-sm font-medium text-(--accent-fg) disabled:opacity-50"
+            >
+              <RefreshCw size={15} className={reprocessingAll ? "animate-spin" : ""} />
+              Xử lý lại {staleDocuments} tài liệu
+            </button>
+          ) : null}
+          <button
+            type="button"
+            disabled={reprocessingAll}
+            onClick={() => void reprocessAll("all")}
+            className="inline-flex items-center gap-2 rounded-xl border border-(--line) bg-(--surface-elevated) px-3 py-2 text-sm font-medium disabled:opacity-50"
+          >
+            <RefreshCw size={15} className={reprocessingAll ? "animate-spin" : ""} />
+            Xử lý lại tất cả
+          </button>
+        </div>
+      </section>
 
       <section
         aria-label="Thống kê quản trị"

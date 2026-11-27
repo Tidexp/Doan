@@ -9,7 +9,11 @@ x-app-env: &app-env
   NEO4J_URI: bolt://neo4j:7687
   NEO4J_USERNAME: neo4j
   NEO4J_PASSWORD: ${NEO4J_PASSWORD:-knowledge-os-graph}
-  LLM_PROVIDER: local
+  LLM_PROVIDER: ${LLM_PROVIDER:-local}
+  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+  GEMINI_ANSWER_MODEL: ${GEMINI_ANSWER_MODEL:-gemini-2.0-flash}
+  GEMINI_EXTRACT_MODEL: ${GEMINI_EXTRACT_MODEL:-gemini-2.0-flash-lite}
+  GEMINI_EMBEDDING_MODEL: ${GEMINI_EMBEDDING_MODEL:-text-embedding-004}
   LOCAL_LLM_URL: http://ollama:11434/v1
   LOCAL_CHAT_MODEL: ${LOCAL_CHAT_MODEL:-qwen2.5:3b}
   LOCAL_EXTRACT_MODEL: ${LOCAL_EXTRACT_MODEL:-qwen2.5:3b}
@@ -18,7 +22,8 @@ x-app-env: &app-env
   AUTH_URL: ${AUTH_URL:-http://localhost:3000}
   AUTH_TRUST_HOST: "true"
   UPLOAD_DIR: /data/uploads
-  ENABLE_OCR: "false"
+  # OCR only runs with LLM_PROVIDER=gemini; local mode skips it.
+  ENABLE_OCR: ${ENABLE_OCR:-true}
   SEED_ONLY_IF_EMPTY: "true"
   EXTRACT_CONCURRENCY: ${EXTRACT_CONCURRENCY:-2}
   EMBED_CONCURRENCY: ${EMBED_CONCURRENCY:-2}
@@ -70,6 +75,9 @@ services:
   ollama:
     image: ollama/ollama:latest
     restart: unless-stopped
+    # Reachable from this machine only, so `npm run dev` can also use local models.
+    ports:
+      - "127.0.0.1:11434:11434"
     volumes:
       - ollamadata:/root/.ollama
     healthcheck:

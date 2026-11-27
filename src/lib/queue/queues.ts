@@ -28,11 +28,12 @@ export function getDocumentQueue() {
 
 export async function enqueueDocumentJob(sourceId: string) {
   // API returns immediately after this call; heavy extraction stays in the worker.
+  // Unique id: BullMQ silently drops a job whose id matches a kept completed job.
   await getDocumentQueue().add(
     "process-source",
     { sourceId },
     {
-      jobId: sourceId,
+      jobId: `${sourceId}-${Date.now()}`,
       attempts: 2,
       removeOnComplete: 50,
       removeOnFail: 50,

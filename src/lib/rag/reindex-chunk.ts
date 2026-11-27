@@ -3,12 +3,12 @@ import { db } from "@/lib/db";
 import { documentChunks } from "@/lib/db/schema";
 import { deleteGraphByChunkId, upsertGraphBatch } from "@/lib/graph/queries";
 import { env, hasGemini, hasNeo4j } from "@/lib/env";
-import { embedText } from "@/lib/rag/embeddings";
+import { currentEmbeddingModel, embedText } from "@/lib/rag/embeddings";
 import { extractGraphFromChunk } from "@/lib/rag/extract";
 import { hashContent } from "@/lib/rag/chunk";
 
 export async function reindexChunk(sourceId: string, chunkId: string) {
-  if (!hasGemini()) throw new Error("GEMINI_API_KEY is required to reindex chunks");
+  if (!hasGemini()) throw new Error("A language model (GEMINI_API_KEY or LLM_PROVIDER=local) is required to reindex chunks");
   const [chunk] = await db
     .select()
     .from(documentChunks)
@@ -31,6 +31,7 @@ export async function reindexChunk(sourceId: string, chunkId: string) {
   const metadata = {
     ...chunk.metadata,
     contentHash: hashContent(chunk.content),
+    embeddingModel: currentEmbeddingModel(),
     indexingStatus: undefined,
   };
   await db

@@ -65,6 +65,20 @@ function headingLevel(line: string): number {
   return 0;
 }
 
+/**
+ * "Điều 1. Nhân viên làm việc từ 8 giờ…" is an article label followed by its
+ * body on the same line. Returns the label to use as heading; the caller keeps
+ * the whole line as content so the body is not lost.
+ */
+function inlineArticle(line: string): string | null {
+  const trimmed = line.trim();
+  const match = /^((?:điều|article)\s+\d+[a-zđ]?)[.:]?\s+(.+)$/iu.exec(trimmed);
+  if (!match) return null;
+  const rest = match[2];
+  const sentence = /[.;:!?…]$/.test(rest) || rest.split(/\s+/).length > 12;
+  return sentence ? match[1] : null;
+}
+
 function cleanHeading(line: string) {
   return line.trim().replace(/^#{1,6}\s+/, "").replace(/\*\*/g, "").trim();
 }
@@ -138,8 +152,10 @@ function parseSections(text: string): Section[] {
       flushParagraph();
       if (current.units.length) sections.push(current);
       while (stack.length && stack[stack.length - 1].level >= level) stack.pop();
-      stack.push({ level, title: cleanHeading(line) });
+      const article = inlineArticle(line);
+      stack.push({ level, title: article ?? cleanHeading(line) });
       current = { path: stack.map((item) => item.title), units: [] };
+      if (article) paragraph = { text: line.trim(), start: lineStart, end: lineStart + line.length };
       continue;
     }
     if (!line.trim()) {

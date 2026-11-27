@@ -9,6 +9,14 @@ const BATCH_SIZE = 100;
 const MAX_ATTEMPTS = 4;
 const RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504]);
 
+/** Identifies the vector space of new embeddings, e.g. "local:bge-m3". */
+export function currentEmbeddingModel() {
+  const config = env();
+  return config.LLM_PROVIDER === "local"
+    ? `local:${config.LOCAL_EMBEDDING_MODEL}`
+    : `gemini:${config.GEMINI_EMBEDDING_MODEL}`;
+}
+
 export type EmbedPurpose = "document" | "query";
 
 // Flipped to false the first time the model rejects task types, so we stop

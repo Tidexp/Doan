@@ -1,4 +1,5 @@
 import { eq } from "drizzle-orm";
+import { getAiStatus } from "@/lib/ai-status";
 import { requireAdmin } from "@/lib/auth/guards";
 import { db } from "@/lib/db";
 import { departments, users } from "@/lib/db/schema";
@@ -8,7 +9,7 @@ import AdminClient from "./admin-client";
 export default async function AdminPage() {
   await requireAdmin();
 
-  const [userRows, departmentRows, duplicateRows, conflictRows] = await Promise.all([
+  const [userRows, departmentRows, duplicateRows, conflictRows, ai] = await Promise.all([
     db
       .select({
         id: users.id,
@@ -25,10 +26,12 @@ export default async function AdminPage() {
     db.select().from(departments),
     listDuplicatePairs(),
     listConflicts(),
+    getAiStatus(),
   ]);
 
   return (
     <AdminClient
+      ai={ai}
       initialData={{
         users: userRows,
         departments: departmentRows,

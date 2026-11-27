@@ -13,7 +13,7 @@ import {
 import { detectConflicts, type InChunkConflict } from "@/lib/graph/cross-document-conflicts";
 import { chunkDocument, hashContent, type TextChunk } from "./chunk";
 import { flagNearDuplicates } from "./dedup";
-import { embedMany } from "./embeddings";
+import { currentEmbeddingModel, embedMany } from "./embeddings";
 import { extractGraphFromChunk } from "./extract";
 import { parseDocument } from "./parse";
 
@@ -69,8 +69,9 @@ function sameRegion(edited: string, fresh: string) {
  * Re-apply manual edits and reuse previous embeddings.
  * - Edits are matched by the hash of the chunk they replaced, so a changed
  *   document never attaches an edit to the wrong chunk.
- * - Embeddings are reused whenever content is byte-identical, which makes
- *   retries and re-processing nearly free.
+ * - Embeddings are reused when content is byte-identical and the embedding
+ *   model is unchanged, which makes retries nearly free while a provider
+ *   switch re-embeds everything.
  */
 async function reconcileWithPrevious(sourceId: string, chunks: TextChunk[]) {
   const previous = await db
@@ -85,8 +86,12 @@ async function reconcileWithPrevious(sourceId: string, chunks: TextChunk[]) {
   const embeddingByHash = new Map<string, number[]>();
   const edits: (typeof previous)[number][] = [];
 
+  const model = currentEmbeddingModel();
+  // Rows from before model tracking were embedded with Gemini.
+  const sameSpace = (meta: ChunkMetadata) =>
+    (meta.embeddingModel ?? `gemini:${env().GEMINI_EMBEDDING_MODEL}`) === model;
   for (const row of previous) {
-    if (row.embedding) {
+    if (row.embedding && sameSpace(row.metadata)) {
       embeddingByHash.set(row.metadata.contentHash ?? hashContent(row.content), row.embedding);
     }
     if (row.metadata.manuallyEdited) edits.push(row);
@@ -148,6 +153,7 @@ function metadataFor(chunk: PreparedChunk): ChunkMetadata {
     ...(chunk.pageStart ? { pageStart: chunk.pageStart, pageEnd: chunk.pageEnd } : {}),
     tokenCount: chunk.tokenCount,
     contentHash: chunk.contentHash,
+    embeddingModel: currentEmbeddingModel(),
     ...(chunk.manuallyEdited
       ? { manuallyEdited: true, originalHash: chunk.originalHash }
       : {}),

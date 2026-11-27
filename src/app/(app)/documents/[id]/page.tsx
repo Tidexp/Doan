@@ -13,6 +13,7 @@ import {
   FileText,
   LoaderCircle,
   Pencil,
+  RefreshCw,
   Save,
   Search,
   X,
@@ -158,6 +159,36 @@ export default function DocumentDetailPage() {
     }
   };
 
+  const [reloadKey, setReloadKey] = useState(0);
+  const [reprocessing, setReprocessing] = useState(false);
+  const [reprocessError, setReprocessError] = useState("");
+  const awaitingReprocess = useRef(false);
+
+  const reprocess = async () => {
+    if (
+      !window.confirm(
+        "Xử lý lại toàn bộ tài liệu? Nội dung sẽ được tách đoạn, tạo vector và trích xuất đồ thị lại bằng model AI hiện tại. Các đoạn đã sửa tay được giữ nguyên.",
+      )
+    ) {
+      return;
+    }
+    setReprocessing(true);
+    setReprocessError("");
+    try {
+      const response = await fetch(`/api/documents/${params.id}/reprocess`, { method: "POST" });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error ?? "Không thể xử lý lại tài liệu.");
+      awaitingReprocess.current = true;
+      setData((current) =>
+        current ? { ...current, source: { ...current.source, status: "queued", errorMessage: null } } : current,
+      );
+    } catch (error) {
+      setReprocessError(error instanceof Error ? error.message : "Không thể xử lý lại tài liệu.");
+    } finally {
+      setReprocessing(false);
+    }
+  };
+
   useEffect(() => {
     let active = true;
     fetch(`/api/documents/${params.id}`, { cache: "no-store" })
@@ -180,7 +211,7 @@ export default function DocumentDetailPage() {
     return () => {
       active = false;
     };
-  }, [params.id]);
+  }, [params.id, reloadKey]);
 
   const sourceStatus = data?.source.status;
   const isSavingContent = Boolean(
@@ -216,6 +247,11 @@ export default function DocumentDetailPage() {
         const result = await response.json();
         if (!response.ok) {
           throw new Error(result.error ?? "Không thể cập nhật trạng thái.");
+        }
+        // Reprocessing replaces every chunk, so reload the full detail once it finishes.
+        if (awaitingReprocess.current && ["completed", "failed"].includes(result.status)) {
+          awaitingReprocess.current = false;
+          if (active) setReloadKey((key) => key + 1);
         }
         if (active) {
           setData((current) =>
@@ -429,7 +465,28 @@ export default function DocumentDetailPage() {
             <h2 className="wrap-break-word text-2xl font-semibold tracking-tight text-(--ink) sm:text-3xl">
               {data.source.title}
             </h2>
+            {reprocessError ? (
+              <p role="alert" className="mt-2 text-sm text-(--danger)">
+                {reprocessError}
+              </p>
+            ) : null}
           </div>
+          {data.canEdit ? (
+            <button
+              type="button"
+              onClick={() => void reprocess()}
+              disabled={reprocessing || !["completed", "failed"].includes(data.source.status)}
+              title="Tách đoạn, tạo vector và trích xuất đồ thị lại bằng model AI hiện tại"
+              className="inline-flex shrink-0 items-center gap-2 rounded-xl border border-(--line) bg-(--surface-elevated) px-3 py-2 text-sm font-medium text-(--ink) shadow-sm transition hover:border-(--accent) hover:text-(--accent) disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <RefreshCw
+                size={15}
+                aria-hidden="true"
+                className={reprocessing || !["completed", "failed"].includes(data.source.status) ? "animate-spin" : ""}
+              />
+              <span className="hidden sm:inline">Xử lý lại</span>
+            </button>
+          ) : null}
         </div>
         <div className="grid grid-cols-2 divide-x divide-(--line) border-t border-(--line) bg-(--surface) sm:grid-cols-3">
           <div className="px-5 py-3.5">
