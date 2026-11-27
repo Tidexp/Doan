@@ -1,0 +1,10 @@
+node_modules
+.next
+.next-*
+.git
+.env
+.env.*
+uploads
+eval/results-*.json
+*.md
+docs

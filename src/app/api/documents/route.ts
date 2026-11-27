@@ -12,13 +12,17 @@ import { enqueueDocumentJob } from "@/lib/queue/queues";
 
 export const runtime = "nodejs";
 
-// UTF-8 text without NUL bytes. The sample stops 4 bytes early so a multi-byte
-// character cut at the boundary is not mistaken for invalid encoding.
+// UTF-8 text without NUL bytes. Stream mode tolerates a multi-byte character
+// cut off at the end of the sample, but nothing invalid before it.
 const looksLikeText = (buffer: Buffer) => {
   const sample = buffer.subarray(0, 8192);
   if (sample.includes(0)) return false;
-  const decoded = sample.subarray(0, Math.max(0, sample.length - 4)).toString("utf8");
-  return !decoded.includes("�");
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(sample, { stream: sample.length < buffer.length });
+    return true;
+  } catch {
+    return false;
+  }
 };
 
 // Extension decides the type; magic bytes confirm the content matches it.

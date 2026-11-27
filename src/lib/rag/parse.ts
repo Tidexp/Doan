@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import mammoth from "mammoth";
 import { PDFParse } from "pdf-parse";
-import { env, hasGemini } from "@/lib/env";
+import { env, hasGemini, isLocalLLM } from "@/lib/env";
 import type { PageSpan } from "./chunk";
 import { ocrPdfPages } from "./ocr";
 
@@ -87,7 +87,7 @@ export async function parseDocument(
         SCANNED_PDF_CHARS_PER_PAGE * Math.max(1, pageCount);
 
       const config = env();
-      if (lowText.length && config.ENABLE_OCR && hasGemini()) {
+      if (lowText.length && config.ENABLE_OCR && hasGemini() && !isLocalLLM()) {
         if (lowText.length > config.OCR_MAX_PAGES) {
           throw new Error(
             `PDF có ${lowText.length} trang cần OCR, vượt giới hạn ${config.OCR_MAX_PAGES} trang (OCR_MAX_PAGES).`,

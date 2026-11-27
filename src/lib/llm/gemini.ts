@@ -1,5 +1,8 @@
 import { GoogleGenerativeAI } from "@google/generative-ai";
-import { env } from "@/lib/env";
+import { env, isLocalLLM } from "@/lib/env";
+import { localChatModel, localEmbeddingModel } from "@/lib/llm/local";
+
+type GeminiModel = ReturnType<GoogleGenerativeAI["getGenerativeModel"]>;
 
 let client: GoogleGenerativeAI | null = null;
 
@@ -13,7 +16,16 @@ export function gemini() {
 }
 
 /** `timeoutMs` bounds each request; use a short one for optional steps (rewrite, rerank). */
-export function extractModel(timeoutMs?: number) {
+export function extractModel(timeoutMs?: number): GeminiModel {
+  if (isLocalLLM()) {
+    const config = env();
+    return localChatModel({
+      model: config.LOCAL_EXTRACT_MODEL ?? config.LOCAL_CHAT_MODEL,
+      temperature: 0.1,
+      json: true,
+      timeoutMs,
+    }) as unknown as GeminiModel;
+  }
   return gemini().getGenerativeModel(
     {
       model: env().GEMINI_EXTRACT_MODEL,
@@ -26,14 +38,18 @@ export function extractModel(timeoutMs?: number) {
   );
 }
 
-export function answerModel(modelName = env().GEMINI_ANSWER_MODEL) {
+export function answerModel(modelName = env().GEMINI_ANSWER_MODEL): GeminiModel {
+  if (isLocalLLM()) {
+    return localChatModel({ model: env().LOCAL_CHAT_MODEL, temperature: 0.2 }) as unknown as GeminiModel;
+  }
   return gemini().getGenerativeModel({
     model: modelName,
     generationConfig: { temperature: 0.2 },
   });
 }
 
-export function embeddingModel() {
+export function embeddingModel(): GeminiModel {
+  if (isLocalLLM()) return localEmbeddingModel() as unknown as GeminiModel;
   const modelName = env().GEMINI_EMBEDDING_MODEL;
   return gemini().getGenerativeModel({
     model: modelName,

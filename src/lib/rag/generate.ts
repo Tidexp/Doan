@@ -1,6 +1,6 @@
 import type { GenerateContentStreamResult } from "@google/generative-ai";
 import { answerModel } from "@/lib/llm/gemini";
-import { env } from "@/lib/env";
+import { env, isLocalLLM } from "@/lib/env";
 import type { RetrievedChunk } from "./retrieve";
 
 const MAX_GENERATION_ATTEMPTS = 3;
@@ -42,7 +42,8 @@ function wait(ms: number) {
 }
 
 /** Time to first response before a model is treated as unavailable. */
-const MODEL_TIMEOUT_MS = 20_000;
+// Self-hosted models on modest hardware may need a cold start (loading weights).
+const MODEL_TIMEOUT_MS = isLocalLLM() ? 120_000 : 20_000;
 /** After the primary model fails, skip it (5, 10, 20… min, capped) and use the fallback. */
 const PRIMARY_COOLDOWN_BASE_MS = 5 * 60_000;
 const PRIMARY_COOLDOWN_MAX_MS = 60 * 60_000;
@@ -71,7 +72,9 @@ async function withModelFallback<T>(
 ): Promise<T> {
   const config = env();
   const primary = config.GEMINI_ANSWER_MODEL;
-  const fallback = config.GEMINI_ANSWER_FALLBACK_MODEL ?? config.GEMINI_EXTRACT_MODEL;
+  const fallback = isLocalLLM()
+    ? primary
+    : (config.GEMINI_ANSWER_FALLBACK_MODEL ?? config.GEMINI_EXTRACT_MODEL);
 
   const attempt = async (modelName: string) => {
     for (let n = 1; ; n += 1) {

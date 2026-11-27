@@ -13,6 +13,13 @@ const envSchema = z.object({
   NEO4J_URI: z.string().optional(),
   NEO4J_USERNAME: z.string().optional(),
   NEO4J_PASSWORD: z.string().optional(),
+  /** "gemini" (cloud API) or "local" (self-hosted OpenAI-compatible server such as Ollama). */
+  LLM_PROVIDER: z.enum(["gemini", "local"]).default("gemini"),
+  LOCAL_LLM_URL: z.string().default("http://localhost:11434/v1"),
+  LOCAL_LLM_API_KEY: z.string().default("ollama"),
+  LOCAL_CHAT_MODEL: z.string().default("qwen2.5:7b"),
+  LOCAL_EXTRACT_MODEL: z.string().optional(),
+  LOCAL_EMBEDDING_MODEL: z.string().default("bge-m3"),
   GEMINI_API_KEY: z.string().optional(),
   GEMINI_EXTRACT_MODEL: z.string().default("gemini-2.0-flash-lite"),
   GEMINI_ANSWER_MODEL: z.string().default("gemini-2.0-flash"),
@@ -62,8 +69,13 @@ export function env(): AppEnv {
   return cached;
 }
 
+export function isLocalLLM() {
+  return process.env.LLM_PROVIDER === "local";
+}
+
+/** True when any language model is configured (cloud Gemini or a self-hosted server). */
 export function hasGemini() {
-  return Boolean(process.env.GEMINI_API_KEY);
+  return isLocalLLM() || Boolean(process.env.GEMINI_API_KEY);
 }
 
 export function hasNeo4j() {

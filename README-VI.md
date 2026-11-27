@@ -91,6 +91,20 @@ npm run worker
 
 🌐 Mở trình duyệt: http://localhost:3000
 
+## Triển khai nội bộ (không dùng cloud)
+
+Có thể chạy toàn bộ hệ thống trên máy chủ của doanh nghiệp, kể cả model ngôn ngữ (Ollama), để dữ liệu không rời mạng nội bộ:
+
+```powershell
+Copy-Item .env.selfhost.example .env.selfhost
+```
+
+```powershell
+docker compose -f docker-compose.selfhost.yml --env-file .env.selfhost up -d --build
+```
+
+Chi tiết: [docs/TRIEN-KHAI-NOI-BO.md](docs/TRIEN-KHAI-NOI-BO.md).
+
 ## Tài khoản demo
 
 | Email | Mật khẩu | Vai trò | Phòng ban |

@@ -64,6 +64,14 @@ async function upsertUser(input: {
 }
 
 async function main() {
+  // Self-hosted restarts must not reset passwords that admins have changed.
+  if (process.env.SEED_ONLY_IF_EMPTY === "true") {
+    const [anyUser] = await db.select({ id: users.id }).from(users).limit(1);
+    if (anyUser) {
+      console.log("Users already exist; skipping demo seed.");
+      return;
+    }
+  }
   const engineering = await upsertDepartment(
     "Công nghệ",
     "engineering",
