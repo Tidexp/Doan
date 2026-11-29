@@ -247,6 +247,114 @@ export const conflictFlags = pgTable(
   ],
 );
 
+/**
+ * A reviewer's decision on a conflict or a duplicate pair. Keyed by content
+ * (documents + the two values), not by flag id: detection deletes and rewrites
+ * its flags on every run and reprocess, the decision must outlive that.
+ * No row = still open.
+ */
+export const qualityReviews = pgTable(
+  "quality_reviews",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    kind: text("kind").$type<"conflict" | "duplicate">().notNull(),
+    key: text("key").notNull().unique(),
+    leftSourceId: uuid("left_source_id")
+      .notNull()
+      .references(() => sources.id, { onDelete: "cascade" }),
+    rightSourceId: uuid("right_source_id")
+      .notNull()
+      .references(() => sources.id, { onDelete: "cascade" }),
+    /** resolved = handled (a side was confirmed or a copy removed); dismissed = not a real issue. */
+    status: text("status").$type<"resolved" | "dismissed">().notNull(),
+    /** Conflicts: id of the document whose value is correct, when one was chosen. */
+    correctSourceId: uuid("correct_source_id").references(() => sources.id, { onDelete: "set null" }),
+    note: text("note"),
+    reviewedBy: uuid("reviewed_by").references(() => users.id, { onDelete: "set null" }),
+    reviewedAt: timestamp("reviewed_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("review_left_idx").on(table.leftSourceId),
+    index("review_right_idx").on(table.rightSourceId),
+  ],
+);
+
+/**
+ * An employee flags a conflict / duplicate warning as wrong (or adds context).
+ * Employees cannot decide; reports wait in the reviewers' queue and close when
+ * the item is reviewed. One report per person per item.
+ */
+export const qualityReports = pgTable(
+  "quality_reports",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    kind: text("kind").$type<"conflict" | "duplicate">().notNull(),
+    key: text("key").notNull(),
+    leftSourceId: uuid("left_source_id")
+      .notNull()
+      .references(() => sources.id, { onDelete: "cascade" }),
+    rightSourceId: uuid("right_source_id")
+      .notNull()
+      .references(() => sources.id, { onDelete: "cascade" }),
+    reportedBy: uuid("reported_by")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    message: text("message"),
+    status: text("status").$type<"open" | "closed">().notNull().default("open"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("report_key_user_idx").on(table.key, table.reportedBy),
+    index("report_key_idx").on(table.key),
+  ],
+);
+
+export type CommunityFinding = {
+  summary: string;
+  explanation: string;
+  /** Documents the finding rests on (for access control and citations). */
+  sourceIds: string[];
+  /** One representative chunk per source, for citations. */
+  chunkIds: string[];
+};
+
+/**
+ * GraphRAG community reports: hierarchical Leiden communities of the concept
+ * graph, each summarised by the LLM (title, summary, importance, findings).
+ * Level 0 = broadest; deeper levels split large communities.
+ */
+export const graphCommunities = pgTable(
+  "graph_communities",
+  {
+    id: text("id").primaryKey(),
+    level: integer("level").notNull(),
+    parentId: text("parent_id"),
+    title: text("title").notNull(),
+    summary: text("summary").notNull(),
+    rating: real("rating").notNull().default(0),
+    ratingExplanation: text("rating_explanation"),
+    findings: jsonb("findings").$type<CommunityFinding[]>().notNull(),
+    conceptKeys: jsonb("concept_keys").$type<string[]>().notNull(),
+    sourceIds: jsonb("source_ids").$type<string[]>().notNull(),
+    size: integer("size").notNull(),
+    /** Members + sources fingerprint: unchanged communities keep their report. */
+    contentHash: text("content_hash").notNull(),
+    builtAt: timestamp("built_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index("community_level_idx").on(table.level)],
+);
+
+/** Runs of the GraphRAG index build (admin button / npm run graph:build). */
+export const graphBuilds = pgTable("graph_builds", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  status: text("status").$type<"running" | "done" | "failed">().notNull(),
+  startedAt: timestamp("started_at", { withTimezone: true }).defaultNow().notNull(),
+  finishedAt: timestamp("finished_at", { withTimezone: true }),
+  stats: jsonb("stats").$type<Record<string, unknown>>(),
+  error: text("error"),
+  log: text("log"),
+});
+
 export const processingLogs = pgTable(
   "processing_logs",
   {

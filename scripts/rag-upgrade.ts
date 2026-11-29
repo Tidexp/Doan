@@ -15,10 +15,11 @@ async function main() {
     console.log(`✓ RAG upgrade applied (${count} chunks indexed).`);
     if (process.env.NEO4J_URI) {
       const { ensureGraphIndexes } = await import("../src/lib/graph/client");
-      const { backfillConcepts } = await import("../src/lib/graph/queries");
+      const { backfillConcepts, backfillFactTopicKeys } = await import("../src/lib/graph/queries");
       await ensureGraphIndexes();
       const linked = await backfillConcepts();
-      console.log(`✓ Neo4j: indexes ensured, ${linked} entity mention(s) linked to concepts.`);
+      const keyed = await backfillFactTopicKeys();
+      console.log(`✓ Neo4j: indexes ensured, ${linked} entity mention(s) linked to concepts, ${keyed} fact(s) given a topic key.`);
     }
   } finally {
     await sql.end();

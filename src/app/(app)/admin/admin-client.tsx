@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { FormEvent, useMemo, useState } from "react";
 import type { AiStatus } from "@/lib/ai-status";
+import { AdminTabs } from "./admin-tabs";
 import {
   AlertCircle,
   AlertTriangle,
@@ -47,6 +48,7 @@ type AdminPayload = {
     rightTitle: string;
     similarity: number;
     chunkPairs: number;
+    status: "open" | "resolved" | "dismissed";
   }>;
   conflicts: Array<{
     id: string;
@@ -59,6 +61,7 @@ type AdminPayload = {
     leftText: string;
     rightText: string;
     reason: string | null;
+    status: "open" | "resolved" | "dismissed";
   }>;
 };
 
@@ -130,6 +133,9 @@ export default function AdminPage({
   const [rosterFile, setRosterFile] = useState<File | null>(null);
   const [rosterRows, setRosterRows] = useState<RosterImportRow[]>([]);
   const [rosterReadyCount, setRosterReadyCount] = useState(0);
+
+  const openConflicts = (data?.conflicts ?? []).filter((c) => c.status === "open").length;
+  const openDuplicates = (data?.duplicates ?? []).filter((d) => d.status === "open").length;
 
   async function load() {
     const response = await fetch("/api/admin");
@@ -337,6 +343,7 @@ export default function AdminPage({
 
   return (
     <div className="mx-auto max-w-360 space-y-8 px-4 py-7 sm:px-7 lg:px-10 lg:py-10">
+      <AdminTabs />
       <header className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="text-xs font-semibold uppercase tracking-[0.18em] text-(--accent)">
@@ -1012,92 +1019,25 @@ export default function AdminPage({
         )}
       </section>
 
-      <section className="overflow-hidden rounded-2xl border border-(--line) bg-(--bg-elev)">
-        <div className="border-b border-(--line) px-4 py-4 sm:px-6">
-          <h2 className="font-semibold">Mâu thuẫn thông tin</h2>
-          <p className="mt-1 text-sm text-(--muted)">
-            Cùng một chủ thể và thuộc tính nhưng các tài liệu ghi giá trị khác nhau (phát hiện qua đồ thị tri thức, LLM xác nhận).
-          </p>
+      <section className="flex flex-col gap-4 rounded-2xl border border-(--line) bg-(--bg-elev) p-4 sm:flex-row sm:items-center sm:justify-between sm:p-6">
+        <div className="flex items-start gap-3">
+          <span className="rounded-xl bg-(--warning-light) p-2.5 text-(--warning)">
+            <AlertTriangle size={19} />
+          </span>
+          <div>
+            <h2 className="font-semibold">Chất lượng dữ liệu</h2>
+            <p className="mt-1 text-sm text-(--muted)">
+              {openConflicts} mâu thuẫn và {openDuplicates} cặp tài liệu gần trùng đang chờ xử lý.
+              Xem đồ thị quan hệ, xác nhận bản đúng hoặc bỏ qua cảnh báo sai.
+            </p>
+          </div>
         </div>
-        {(data.conflicts ?? []).length === 0 ? (
-          <div className="flex items-center gap-3 px-4 py-5 text-sm text-(--muted) sm:px-6">
-            <span className="rounded-lg bg-(--success-light) p-2 text-(--success)">
-              <Check size={16} />
-            </span>
-            Chưa phát hiện mâu thuẫn.
-          </div>
-        ) : (
-          <div className="divide-y divide-(--line)">
-            {data.conflicts.map((conflict) => (
-              <div key={conflict.id} className="space-y-2 px-4 py-4 text-sm sm:px-6">
-                <div className="flex flex-wrap items-center gap-2">
-                  <AlertTriangle size={15} className="shrink-0 text-(--danger)" />
-                  <span className="font-medium">
-                    {conflict.subject && conflict.attribute
-                      ? `${conflict.subject} · ${conflict.attribute}`
-                      : "Mâu thuẫn trong cùng tài liệu"}
-                  </span>
-                </div>
-                <div className="grid gap-2 sm:grid-cols-2">
-                  {[
-                    { id: conflict.leftSourceId, title: conflict.leftTitle, text: conflict.leftText },
-                    { id: conflict.rightSourceId, title: conflict.rightTitle, text: conflict.rightText },
-                  ].map((side, index) => (
-                    <div key={index} className="rounded-lg border border-(--line) bg-(--bg) px-3 py-2">
-                      <p className="font-medium text-(--text)">“{side.text}”</p>
-                      <Link
-                        href={`/documents/${side.id}`}
-                        className="mt-1 block truncate text-xs text-(--muted) hover:text-(--accent)"
-                      >
-                        {side.title}
-                      </Link>
-                    </div>
-                  ))}
-                </div>
-                {conflict.reason && <p className="text-xs text-(--muted)">{conflict.reason}</p>}
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-
-      <section className="overflow-hidden rounded-2xl border border-(--line) bg-(--bg-elev)">
-        <div className="border-b border-(--line) px-4 py-4 sm:px-6">
-          <h2 className="font-semibold">Tài liệu tương tự cần xem xét</h2>
-          <p className="mt-1 text-sm text-(--muted)">
-            Các cặp tài liệu có đoạn nội dung gần trùng lặp (độ tương đồng embedding ≥ 92%).
-          </p>
-        </div>
-        {data.duplicates.length === 0 ? (
-          <div className="flex items-center gap-3 px-4 py-5 text-sm text-(--muted) sm:px-6">
-            <span className="rounded-lg bg-(--success-light) p-2 text-(--success)">
-              <Check size={16} />
-            </span>
-            Chưa phát hiện tài liệu gần trùng lặp.
-          </div>
-        ) : (
-          <div className="divide-y divide-(--line)">
-            {data.duplicates.map((duplicate) => (
-              <div
-                key={`${duplicate.leftSourceId}-${duplicate.rightSourceId}`}
-                className="flex flex-col gap-2 px-4 py-3 text-sm sm:flex-row sm:items-center sm:justify-between sm:px-6"
-              >
-                <span className="min-w-0 truncate">
-                  <Link href={`/documents/${duplicate.leftSourceId}`} className="hover:text-(--accent)">
-                    {duplicate.leftTitle}
-                  </Link>
-                  <span className="mx-2 text-(--muted)">↔</span>
-                  <Link href={`/documents/${duplicate.rightSourceId}`} className="hover:text-(--accent)">
-                    {duplicate.rightTitle}
-                  </Link>
-                </span>
-                <span className="shrink-0 rounded-full bg-(--warning-light) px-2.5 py-1 text-xs font-medium text-(--warning)">
-                  {(duplicate.similarity * 100).toFixed(1)}% · {duplicate.chunkPairs} cặp đoạn
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
+        <Link
+          href="/admin/quality"
+          className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg bg-(--accent) px-4 py-2.5 text-sm font-semibold text-(--accent-fg) transition hover:bg-(--accent-hover)"
+        >
+          Mở trang chất lượng dữ liệu
+        </Link>
       </section>
     </div>
   );

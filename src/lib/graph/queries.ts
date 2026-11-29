@@ -27,6 +27,7 @@ export async function upsertGraphBatch(payloads: GraphPayload[]) {
         canonicalLabel: e.canonicalLabel,
         label: e.label,
         type: e.type,
+        description: e.description ?? "",
         sourceId: p.sourceId,
         chunkId: p.chunkId,
       })),
@@ -36,6 +37,8 @@ export async function upsertGraphBatch(payloads: GraphPayload[]) {
         from: r.from,
         to: r.to,
         predicate: r.predicate,
+        description: r.description ?? "",
+        strength: r.strength ?? 5,
         sourceId: p.sourceId,
         chunkId: p.chunkId,
       })),
@@ -56,10 +59,13 @@ export async function upsertGraphBatch(payloads: GraphPayload[]) {
         `
         UNWIND $rows AS row
         MERGE (e:Entity {canonicalLabel: row.canonicalLabel, sourceId: row.sourceId, chunkId: row.chunkId})
-        SET e.label = row.label, e.type = row.type
+        SET e.label = row.label, e.type = row.type, e.description = row.description
         WITH e, row
+        // A label merged into another concept (entity resolution) follows its alias.
+        OPTIONAL MATCH (:Alias {key: row.canonicalLabel})-[:ALIAS_OF]->(target:Concept)
+        WITH e, row, coalesce(target.key, row.canonicalLabel) AS conceptKey
         // One Concept per canonical label links every mention across chunks and documents.
-        MERGE (c:Concept {key: row.canonicalLabel})
+        MERGE (c:Concept {key: conceptKey})
         ON CREATE SET c.label = row.label
         MERGE (e)-[:INSTANCE_OF]->(c)
         `,
@@ -74,6 +80,7 @@ export async function upsertGraphBatch(payloads: GraphPayload[]) {
         MATCH (a:Entity {canonicalLabel: row.from, sourceId: row.sourceId, chunkId: row.chunkId})
         MATCH (b:Entity {canonicalLabel: row.to, sourceId: row.sourceId, chunkId: row.chunkId})
         MERGE (a)-[r:RELATES_TO {predicate: row.predicate}]->(b)
+        SET r.description = row.description, r.strength = row.strength
         `,
         { rows: relations },
       );
@@ -126,7 +133,7 @@ export async function upsertGraphBatch(payloads: GraphPayload[]) {
         CREATE (f:Fact {
           sourceId: row.sourceId, chunkId: row.chunkId,
           subject: row.subject, attribute: row.attribute, value: row.value,
-          attributeKey: row.attributeKey, valueKey: row.valueKey
+          attributeKey: row.attributeKey, valueKey: row.valueKey, topicKey: row.topicKey
         })
         CREATE (s)-[:HAS_FACT]->(f)
         `,
@@ -153,26 +160,13 @@ export async function upsertGraphBatch(payloads: GraphPayload[]) {
   }
 }
 
-export async function markDuplicateRelation(
-  leftSourceId: string,
-  rightSourceId: string,
-) {
-  const neo = getNeo4j();
-  if (!neo) return;
-  const session = neo.session();
-  try {
-    await session.run(
-      `
-      MATCH (a:Entity {sourceId: $left})
-      MATCH (b:Entity {sourceId: $right})
-      WHERE a.canonicalLabel = b.canonicalLabel
-      MERGE (a)-[:DUPLICATE_OF]->(b)
-      `,
-      { left: leftSourceId, right: rightSourceId },
-    );
-  } finally {
-    await session.close();
-  }
+/**
+ * Kept for callers; duplicates live in Postgres (duplicate_flags). The former
+ * version linked every same-named entity of the two documents (3 000 noise edges).
+ */
+export async function markDuplicateRelation(leftSourceId: string, rightSourceId: string) {
+  void leftSourceId;
+  void rightSourceId;
 }
 
 export type GraphHit = {
@@ -253,12 +247,59 @@ export async function backfillConcepts() {
   if (!neo) return 0;
   const result = await neo.executeQuery(`
     MATCH (e:Entity) WHERE NOT (e)-[:INSTANCE_OF]->(:Concept)
-    MERGE (c:Concept {key: e.canonicalLabel})
+    // Follow entity-resolution aliases so merged concepts are not recreated.
+    OPTIONAL MATCH (:Alias {key: e.canonicalLabel})-[:ALIAS_OF]->(t:Concept)
+    WITH e, coalesce(t.key, e.canonicalLabel) AS conceptKey
+    MERGE (c:Concept {key: conceptKey})
     ON CREATE SET c.label = e.label
     MERGE (e)-[:INSTANCE_OF]->(c)
     RETURN count(e) AS linked
   `);
   return Number(result.records[0]?.get("linked") ?? 0);
+}
+
+export type TopicFact = { sourceId: string; chunkId: string; subject: string; attribute: string; value: string };
+
+/**
+ * Every fact about one subject + attribute across all documents: the knowledge
+ * graph neighbourhood of a conflict (who else states a value for it, and which).
+ */
+export async function factsForTopic(subject: string, attribute: string, limit = 60): Promise<TopicFact[]> {
+  const neo = getNeo4j();
+  if (!neo) return [];
+  const { factKey, topicKey } = await import("@/lib/rag/extract");
+  const result = await neo.executeQuery(
+    `
+    MATCH (s:Subject)-[:HAS_FACT]->(f:Fact)
+    WHERE f.topicKey = $topic OR (s.key = $subjectKey AND f.attributeKey = $attributeKey)
+    RETURN DISTINCT f.sourceId AS sourceId, f.chunkId AS chunkId, s.label AS subject,
+           f.attribute AS attribute, f.value AS value
+    LIMIT ${Math.max(1, Math.floor(limit))}
+    `,
+    { topic: topicKey(subject, attribute), subjectKey: factKey(subject), attributeKey: factKey(attribute) },
+  );
+  return result.records.map((r) => r.toObject() as TopicFact);
+}
+
+/** Give facts written before topicKey existed their key (idempotent). */
+export async function backfillFactTopicKeys() {
+  const neo = getNeo4j();
+  if (!neo) return 0;
+  const { topicKey } = await import("@/lib/rag/extract");
+  const missing = await neo.executeQuery(
+    `MATCH (f:Fact) WHERE f.topicKey IS NULL RETURN elementId(f) AS id, f.subject AS subject, f.attribute AS attribute`,
+  );
+  const rows = missing.records.map((r) => ({
+    id: r.get("id") as string,
+    key: topicKey(String(r.get("subject") ?? ""), String(r.get("attribute") ?? "")),
+  }));
+  for (let i = 0; i < rows.length; i += 1000) {
+    await neo.executeQuery(
+      `UNWIND $rows AS row MATCH (f:Fact) WHERE elementId(f) = row.id SET f.topicKey = row.key`,
+      { rows: rows.slice(i, i + 1000) },
+    );
+  }
+  return rows.length;
 }
 
 export async function deleteGraphBySourceId(sourceId: string) {

@@ -1,60 +1,76 @@
-import pLimit from "p-limit";
-import { and, asc, eq, isNotNull, ne } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { documentChunks, duplicateFlags } from "@/lib/db/schema";
+import { duplicateFlags } from "@/lib/db/schema";
 import { markDuplicateRelation } from "@/lib/graph/queries";
-import { halfvecDistance } from "./retrieve";
+import { EMBEDDING_DIMS } from "./retrieve";
 
 const DUP_THRESHOLD = 0.92;
+const NEIGHBOURS = 5;
+const MIN_WORD_OVERLAP = 0.8;
 
+const words = (text: string) =>
+  new Set(text.normalize("NFC").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
+const numbers = (text: string) =>
+  (text.match(/\d+(?:[.,]\d+)*/g) ?? []).map((n) => n.replace(/[.,]/g, "")).sort().join(" ");
+
+/**
+ * Embeddings barely see numbers: "tệp tối đa 15 MB" and "tệp tối đa 45 MB" score
+ * 0.92+, as do two boilerplate paragraphs from the same template. A pair is a
+ * duplicate only if it also states the same figures and shares most of its words.
+ */
+export function sameContent(a: string, b: string) {
+  if (numbers(a) !== numbers(b)) return false;
+  const wa = words(a);
+  const wb = words(b);
+  let shared = 0;
+  for (const w of wa) if (wb.has(w)) shared++;
+  return shared / Math.max(1, wa.size + wb.size - shared) >= MIN_WORD_OVERLAP;
+}
+
+/**
+ * Flag chunks of `sourceId` that nearly duplicate chunks of other documents.
+ *
+ * One round trip for the whole document: a LATERAL join runs the HNSW
+ * nearest-neighbour scan per chunk inside the database. The previous version
+ * sent one query per chunk, which cost ~5 s per document against a remote DB.
+ */
 export async function flagNearDuplicates(sourceId: string) {
-  const [other] = await db
-    .select({ id: documentChunks.id })
-    .from(documentChunks)
-    .where(and(ne(documentChunks.sourceId, sourceId), isNotNull(documentChunks.embedding)))
-    .limit(1);
-  if (!other) return 0;
+  const dims = sql.raw(String(EMBEDDING_DIMS));
+  const candidates = (await db.execute(sql`
+    SELECT c.id AS left_chunk_id, n.id AS right_chunk_id, n.source_id AS right_source_id,
+           1 - n.distance AS similarity, c.content AS left_content, n.content AS right_content
+    FROM document_chunks c
+    CROSS JOIN LATERAL (
+      SELECT d.id, d.source_id, d.content,
+             (d.embedding::halfvec(${dims})) <=> (c.embedding::halfvec(${dims})) AS distance
+      FROM document_chunks d
+      WHERE d.source_id <> c.source_id AND d.embedding IS NOT NULL
+      ORDER BY (d.embedding::halfvec(${dims})) <=> (c.embedding::halfvec(${dims}))
+      LIMIT ${NEIGHBOURS}
+    ) n
+    WHERE c.source_id = ${sourceId} AND c.embedding IS NOT NULL
+      AND 1 - n.distance > ${DUP_THRESHOLD}
+  `)) as unknown as Array<{
+    left_chunk_id: string;
+    right_chunk_id: string;
+    right_source_id: string;
+    similarity: number;
+    left_content: string;
+    right_content: string;
+  }>;
+  const rows = candidates.filter((row) => sameContent(row.left_content, row.right_content));
 
-  const chunks = await db
-    .select({ id: documentChunks.id, embedding: documentChunks.embedding })
-    .from(documentChunks)
-    .where(and(eq(documentChunks.sourceId, sourceId), isNotNull(documentChunks.embedding)));
-
-  if (chunks.length === 0) return 0;
-
-  const relatedSources = new Set<string>();
-  const limit = pLimit(4);
-  const counts = await Promise.all(
-    chunks.map((chunk) =>
-      limit(async () => {
-        if (!chunk.embedding) return 0;
-        const distance = halfvecDistance(chunk.embedding);
-        // ORDER BY the indexed expression so HNSW serves the nearest neighbours,
-        // then apply the similarity threshold on that small set.
-        const nearest = await db
-          .select({ id: documentChunks.id, sourceId: documentChunks.sourceId, distance })
-          .from(documentChunks)
-          .where(and(ne(documentChunks.sourceId, sourceId), isNotNull(documentChunks.embedding)))
-          .orderBy(asc(distance))
-          .limit(5);
-        const hits = nearest.filter((hit) => 1 - Number(hit.distance) > DUP_THRESHOLD);
-        if (hits.length === 0) return 0;
-
-        await db.insert(duplicateFlags).values(
-          hits.map((hit) => ({
-            leftSourceId: sourceId,
-            rightSourceId: hit.sourceId,
-            leftChunkId: chunk.id,
-            rightChunkId: hit.id,
-            similarity: 1 - Number(hit.distance),
-          })),
-        );
-        hits.forEach((hit) => relatedSources.add(hit.sourceId));
-        return hits.length;
-      }),
-    ),
+  if (rows.length === 0) return 0;
+  await db.insert(duplicateFlags).values(
+    rows.map((row) => ({
+      leftSourceId: sourceId,
+      rightSourceId: row.right_source_id,
+      leftChunkId: row.left_chunk_id,
+      rightChunkId: row.right_chunk_id,
+      similarity: Number(row.similarity),
+    })),
   );
-
-  await Promise.all([...relatedSources].map((otherId) => markDuplicateRelation(sourceId, otherId)));
-  return counts.reduce((a, b) => a + b, 0);
+  const related = [...new Set(rows.map((row) => row.right_source_id))];
+  await Promise.all(related.map((otherId) => markDuplicateRelation(sourceId, otherId)));
+  return rows.length;
 }

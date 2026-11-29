@@ -47,3 +47,63 @@ CREATE TABLE IF NOT EXISTS conflict_flags (
 );
 CREATE INDEX IF NOT EXISTS conflict_left_idx ON conflict_flags (left_source_id);
 CREATE INDEX IF NOT EXISTS conflict_right_idx ON conflict_flags (right_source_id);
+
+-- Reviewer decisions on conflicts / duplicate pairs (keyed by content, survive re-detection).
+CREATE TABLE IF NOT EXISTS quality_reviews (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  kind text NOT NULL,
+  key text NOT NULL UNIQUE,
+  left_source_id uuid NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+  right_source_id uuid NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+  status text NOT NULL,
+  correct_source_id uuid REFERENCES sources(id) ON DELETE SET NULL,
+  note text,
+  reviewed_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  reviewed_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS review_left_idx ON quality_reviews (left_source_id);
+CREATE INDEX IF NOT EXISTS review_right_idx ON quality_reviews (right_source_id);
+
+-- Employees' reports that a conflict / duplicate warning is wrong (one per person per item).
+CREATE TABLE IF NOT EXISTS quality_reports (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  kind text NOT NULL,
+  key text NOT NULL,
+  left_source_id uuid NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+  right_source_id uuid NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+  reported_by uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  message text,
+  status text NOT NULL DEFAULT 'open',
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS report_key_user_idx ON quality_reports (key, reported_by);
+CREATE INDEX IF NOT EXISTS report_key_idx ON quality_reports (key);
+
+-- GraphRAG community reports (hierarchical Leiden over the concept graph).
+CREATE TABLE IF NOT EXISTS graph_communities (
+  id text PRIMARY KEY,
+  level integer NOT NULL,
+  parent_id text,
+  title text NOT NULL,
+  summary text NOT NULL,
+  rating real NOT NULL DEFAULT 0,
+  rating_explanation text,
+  findings jsonb NOT NULL,
+  concept_keys jsonb NOT NULL,
+  source_ids jsonb NOT NULL,
+  size integer NOT NULL,
+  content_hash text NOT NULL,
+  built_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS community_level_idx ON graph_communities (level);
+
+-- GraphRAG index build runs.
+CREATE TABLE IF NOT EXISTS graph_builds (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  status text NOT NULL,
+  started_at timestamptz NOT NULL DEFAULT now(),
+  finished_at timestamptz,
+  stats jsonb,
+  error text,
+  log text
+);

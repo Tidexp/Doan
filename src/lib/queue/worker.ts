@@ -1,4 +1,5 @@
 import { Worker } from "bullmq";
+import { env } from "@/lib/env";
 import { DOCUMENT_QUEUE, getRedis } from "./queues";
 import { processSource } from "@/lib/rag/pipeline";
 import { markChunkIndexingFailed, reindexChunk } from "@/lib/rag/reindex-chunk";
@@ -9,7 +10,10 @@ export function startDocumentWorker() {
   const worker = new Worker(
     DOCUMENT_QUEUE,
     async (job) => {
-      if (job.name === "reindex-chunk") {
+      if (job.name === "graph-build") {
+        const { recordedBuild } = await import("@/lib/graph/graphrag");
+        await recordedBuild();
+      } else if (job.name === "reindex-chunk") {
         const sourceId = String(job.data.sourceId);
         const chunkId = String(job.data.chunkId);
         console.log(`Reindexing edited chunk: ${chunkId}`);
@@ -27,7 +31,7 @@ export function startDocumentWorker() {
     },
     {
       connection: getRedis(),
-      concurrency: 2,
+      concurrency: env().WORKER_CONCURRENCY,
     },
   );
 

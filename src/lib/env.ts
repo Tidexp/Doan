@@ -27,6 +27,20 @@ const envSchema = z.object({
   GEMINI_EMBEDDING_MODEL: z.string().default("text-embedding-004"),
   EMBED_CONCURRENCY: z.coerce.number().default(6),
   EXTRACT_CONCURRENCY: z.coerce.number().default(6),
+  /** Documents processed at the same time by one worker. */
+  WORKER_CONCURRENCY: z.coerce.number().default(2),
+  /** Requests per minute allowed on GEMINI_EXTRACT_MODEL in this process (0 = no limit; free tier: 15). */
+  GEMINI_EXTRACT_RPM: z.coerce.number().default(0),
+  /**
+   * Comma-separated models that share background LLM work (extraction, conflict
+   * checks, community reports). Free-tier quotas are per model, so a pool of
+   * flash-lite models multiplies throughput. Default: GEMINI_EXTRACT_MODEL alone.
+   */
+  GEMINI_BACKGROUND_MODELS: z.string().optional(),
+  /** Embedding inputs per minute in this process (0 = no limit; free tier: 100, each text in a batch counts). */
+  GEMINI_EMBED_RPM: z.coerce.number().default(0),
+  /** Characters of chunk text sent per extraction request (several chunks per call). */
+  EXTRACT_BATCH_CHARS: z.coerce.number().default(6000),
   CHUNK_MAX_CHARS: z.coerce.number().default(3500),
   CHUNK_TARGET_CHARS: z.coerce.number().default(1200),
   CHUNK_OVERLAP_CHARS: z.coerce.number().default(180),

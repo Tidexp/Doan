@@ -1,7 +1,6 @@
-import pLimit from "p-limit";
 import { eq, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { documentChunks, type ChunkMetadata } from "@/lib/db/schema";
+import { documentChunks, processingLogs, type ChunkMetadata } from "@/lib/db/schema";
 import { setSourceStatus, timedStep } from "@/lib/db/logger";
 import { env, hasGemini, hasNeo4j } from "@/lib/env";
 import { ensureGraphIndexes, getNeo4j } from "@/lib/graph/client";
@@ -14,7 +13,7 @@ import { detectConflicts, type InChunkConflict } from "@/lib/graph/cross-documen
 import { chunkDocument, hashContent, type TextChunk } from "./chunk";
 import { flagNearDuplicates } from "./dedup";
 import { currentEmbeddingModel, embedMany } from "./embeddings";
-import { extractGraphFromChunk } from "./extract";
+import { extractMany } from "./extract";
 import { parseDocument } from "./parse";
 
 const INSERT_BATCH = 100;
@@ -216,6 +215,39 @@ export async function processSource(sourceId: string) {
       chunkCount: stored.length,
     });
 
+    const config = env();
+    const wantGraph = hasNeo4j() && hasGemini() && config.ENABLE_GRAPH_EXTRACTION;
+
+    // Graph extraction only needs the chunk text, so its LLM calls start now and
+    // run while the embeddings are computed (the two used to run one after the other).
+    let failedChunks = 0;
+    const extractStats = { chunks: stored.length, requests: 0, failed: 0 };
+    const extraction = wantGraph
+      ? timedStep(
+          sourceId,
+          "extract_graph",
+          async () => {
+            const { results, requests } = await extractMany(stored.map((chunk) => chunk.content));
+            failedChunks = results.filter((r) => r === null).length;
+            Object.assign(extractStats, { requests, failed: failedChunks });
+            if (failedChunks) {
+              console.warn(`[${sourceId}] Graph extraction failed for ${failedChunks}/${stored.length} chunks`);
+            }
+            return results
+              .map((r, index) => (r ? { chunkId: stored[index].id, ...r } : null))
+              .filter(
+                (p): p is NonNullable<typeof p> =>
+                  Boolean(
+                    p && (p.entities.length || p.relations.length || p.conflicts.length || p.facts.length),
+                  ),
+              );
+          },
+          extractStats,
+        )
+      : null;
+    // Handled below; this only keeps an early failure from being reported as unhandled.
+    extraction?.catch(() => undefined);
+
     const missing = stored.filter((chunk) => !chunk.hasEmbedding);
     if (hasGemini() && missing.length) {
       await timedStep(
@@ -231,44 +263,32 @@ export async function processSource(sourceId: string) {
       );
     }
 
+    // Searchable from here on (retrieval accepts vector_ready documents).
     await setSourceStatus(sourceId, "vector_ready");
 
-    const config = env();
+    // Near-duplicate search needs only the embeddings: run it alongside the graph steps.
+    const dedup = hasGemini()
+      ? timedStep(sourceId, "dedup", () => flagNearDuplicates(sourceId))
+      : Promise.resolve(0);
+    dedup.catch(() => undefined);
+
     if (hasNeo4j()) {
       // The graph only enriches retrieval: if Neo4j is unreachable the document
       // is still searchable, so never fail the whole source over it.
       try {
         await getNeo4j()!.verifyConnectivity();
         let inChunkConflicts: InChunkConflict[] = [];
-        if (hasGemini() && config.ENABLE_GRAPH_EXTRACTION) {
-          const limit = pLimit(config.EXTRACT_CONCURRENCY);
-          const payloads = await timedStep(
-            sourceId,
-            "extract_graph",
-            async () => {
-              const results = await Promise.all(
-                stored.map((chunk) =>
-                  limit(async () => {
-                    try {
-                      return { chunkId: chunk.id, ...(await extractGraphFromChunk(chunk.content)) };
-                    } catch (error) {
-                      // One bad chunk should not fail the whole document.
-                      console.warn(`Graph extraction failed for chunk ${chunk.id}:`, error);
-                      return null;
-                    }
-                  }),
-                ),
-              );
-              return results.filter(
-                (p): p is NonNullable<typeof p> =>
-                  Boolean(
-                    p &&
-                      (p.entities.length || p.relations.length || p.conflicts.length || p.facts.length),
-                  ),
-              );
-            },
-            { chunks: stored.length },
-          );
+        if (extraction) {
+          const payloads = await extraction;
+          if (failedChunks) {
+            await db.insert(processingLogs).values({
+              sourceId,
+              step: "extract_graph_incomplete",
+              durationMs: 0,
+              ok: false,
+              detail: { failedChunks, chunks: stored.length },
+            });
+          }
 
           await timedStep(sourceId, "graph_write", async () => {
             await ensureGraphIndexes();
@@ -295,9 +315,7 @@ export async function processSource(sourceId: string) {
       }
     }
 
-    if (hasGemini()) {
-      await timedStep(sourceId, "dedup", () => flagNearDuplicates(sourceId));
-    }
+    await dedup;
     await setSourceStatus(sourceId, "completed");
   } catch (error) {
     await setSourceStatus(sourceId, "failed", {

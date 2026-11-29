@@ -2,12 +2,12 @@ import pLimit from "p-limit";
 import { TaskType, type EmbedContentRequest } from "@google/generative-ai";
 import { env } from "@/lib/env";
 import { embeddingModel } from "@/lib/llm/gemini";
+import { acquireSlot, isRetryable, QuotaWaitExceeded, retryDelayMs } from "@/lib/llm/limit";
 
 const MAX_INPUT_CHARS = 8000;
 // Gemini batchEmbedContents accepts at most 100 requests per call.
 const BATCH_SIZE = 100;
-const MAX_ATTEMPTS = 4;
-const RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504]);
+const MAX_ATTEMPTS = 6;
 
 /** Identifies the vector space of new embeddings, e.g. "local:bge-m3". */
 export function currentEmbeddingModel() {
@@ -58,9 +58,25 @@ function looksLikeTaskTypeRejection(error: unknown) {
   );
 }
 
-async function withRetry<T>(run: (withTaskType: boolean) => Promise<T>): Promise<T> {
+type RetryOptions = {
+  /** Texts in the request: each counts against the per-minute embedding quota. */
+  weight: number;
+  attempts?: number;
+  /** Interactive callers (a user's question) wait at most this long for quota. */
+  maxWaitMs?: number;
+};
+
+async function withRetry<T>(
+  run: (withTaskType: boolean) => Promise<T>,
+  { weight, attempts = MAX_ATTEMPTS, maxWaitMs }: RetryOptions,
+): Promise<T> {
+  const config = env();
+  const rpm = config.LLM_PROVIDER === "local" ? 0 : config.GEMINI_EMBED_RPM;
   for (let attempt = 1; ; attempt += 1) {
     const withTaskType = shouldSendTaskTypes();
+    if (!(await acquireSlot(`embed:${config.GEMINI_EMBEDDING_MODEL}`, rpm, weight, maxWaitMs))) {
+      throw new QuotaWaitExceeded(config.GEMINI_EMBEDDING_MODEL);
+    }
     try {
       return await run(withTaskType);
     } catch (error) {
@@ -69,12 +85,9 @@ async function withRetry<T>(run: (withTaskType: boolean) => Promise<T>): Promise
         taskTypesSupported = false;
         continue;
       }
-      const status = httpStatus(error);
-      if (!status || !RETRYABLE_STATUSES.has(status) || attempt >= MAX_ATTEMPTS) {
-        throw error;
-      }
-      const delay = 1000 * 2 ** (attempt - 1) + Math.random() * 250;
-      await new Promise((resolve) => setTimeout(resolve, delay));
+      if (attempt >= attempts || !isRetryable(error)) throw error;
+      // Rate limits ask for 10-60 s; the old fixed 1-4 s backoff failed whole documents.
+      await new Promise((resolve) => setTimeout(resolve, retryDelayMs(error, attempt)));
     }
   }
 }
@@ -83,18 +96,43 @@ export async function embedText(
   text: string,
   purpose: EmbedPurpose = "document",
 ): Promise<number[]> {
-  const values = await withRetry(async (withTaskType) => {
-    const result = await embeddingModel().embedContent(
-      buildRequest(text, purpose, withTaskType),
-    );
-    return result.embedding.values;
-  });
+  const values = await withRetry(
+    async (withTaskType) => {
+      const result = await embeddingModel().embedContent(
+        buildRequest(text, purpose, withTaskType),
+      );
+      return result.embedding.values;
+    },
+    purpose === "query" ? { weight: 1, attempts: 2, maxWaitMs: 15_000 } : { weight: 1 },
+  );
   if (!values?.length) throw new Error("Empty embedding from Gemini");
   return values;
 }
 
+/**
+ * Recent query vectors, per embedding model. Repeated and regenerated questions
+ * (and every retrieval mode of an evaluation run) reuse the vector instead of
+ * spending the embedding quota again: the free tier allows 1 000 inputs a day.
+ */
+const QUERY_CACHE_SIZE = 500;
+const queryCache = new Map<string, Promise<number[]>>();
+
 export function embedQuery(text: string) {
-  return embedText(text, "query");
+  const key = `${currentEmbeddingModel()}\u0000${text.normalize("NFC").trim()}`;
+  const cached = queryCache.get(key);
+  if (cached) {
+    // Map keeps insertion order: re-insert to mark as recently used.
+    queryCache.delete(key);
+    queryCache.set(key, cached);
+    return cached;
+  }
+  const pending = embedText(text, "query");
+  queryCache.set(key, pending);
+  pending.catch(() => queryCache.delete(key));
+  if (queryCache.size > QUERY_CACHE_SIZE) {
+    queryCache.delete(queryCache.keys().next().value as string);
+  }
+  return pending;
 }
 
 /** Embed many documents using batched requests (100 per call). */
@@ -103,9 +141,12 @@ export async function embedMany(
   purpose: EmbedPurpose = "document",
 ): Promise<number[][]> {
   if (texts.length === 0) return [];
+  // A batch must fit in one minute of quota.
+  const rpm = env().GEMINI_EMBED_RPM;
+  const batchSize = rpm > 0 ? Math.min(BATCH_SIZE, rpm) : BATCH_SIZE;
   const batches: string[][] = [];
-  for (let i = 0; i < texts.length; i += BATCH_SIZE) {
-    batches.push(texts.slice(i, i + BATCH_SIZE));
+  for (let i = 0; i < texts.length; i += batchSize) {
+    batches.push(texts.slice(i, i + batchSize));
   }
 
   const limit = pLimit(Math.max(1, Math.min(env().EMBED_CONCURRENCY, 3)));
@@ -121,7 +162,7 @@ export async function embedMany(
             throw new Error("Gemini returned an incomplete embedding batch");
           }
           return vectors;
-        }),
+        }, { weight: batch.length }),
       ),
     ),
   );
