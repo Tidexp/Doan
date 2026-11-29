@@ -1,0 +1,1256 @@
+[
+ {
+  "question": "Theo quy định của chi nhánh TP. Hồ Chí Minh, tài sản từ bao nhiêu thì là tài sản cố định?",
+  "expectedSources": [
+   "Quy định quản lý tài sản – Chi nhánh TP. Hồ Chí Minh"
+  ],
+  "expectedText": [
+   "29.000.000 đồng"
+  ],
+  "type": "factual",
+  "wave": 1
+ },
+ {
+  "question": "Theo quy định của chi nhánh TP. Hồ Chí Minh, đơn vị nào quản lý sổ theo dõi tài sản?",
+  "expectedSources": [
+   "Quy định quản lý tài sản – Chi nhánh TP. Hồ Chí Minh"
+  ],
+  "expectedText": [
+   "Ban Giám đốc chi nhánh"
+  ],
+  "type": "relational",
+  "wave": 1
+ },
+ {
+  "question": "Theo quy định của chi nhánh TP. Hồ Chí Minh, thời hạn rà soát hợp đồng là bao lâu?",
+  "expectedSources": [
+   "Quy trình phê duyệt hợp đồng – Chi nhánh TP. Hồ Chí Minh"
+  ],
+  "expectedText": [
+   "10 ngày làm việc"
+  ],
+  "type": "factual",
+  "wave": 1
+ },
+ {
+  "question": "Theo quy định của chi nhánh TP. Hồ Chí Minh, đề nghị gia hạn hợp đồng phải gửi trước bao lâu?",
+  "expectedSources": [
+   "Quy trình phê duyệt hợp đồng – Chi nhánh TP. Hồ Chí Minh"
+  ],
+  "expectedText": [
+   "30 ngày"
+  ],
+  "type": "factual",
+  "wave": 1
+ },
+ {
+  "question": "Theo quy định của chi nhánh Hà Nội, khảo sát mức độ hài lòng thực hiện bao lâu một lần?",
+  "expectedSources": [
+   "Chính sách chăm sóc khách hàng – Chi nhánh Hà Nội"
+  ],
+  "expectedText": [
+   "4 tháng"
+  ],
+  "type": "factual",
+  "wave": 1
+ },
+ {
+  "question": "Theo quy định của chi nhánh Hà Nội, khiếu nại phải giải quyết dứt điểm trong bao lâu?",
+  "expectedSources": [
+   "Chính sách chăm sóc khách hàng – Chi nhánh Hà Nội"
+  ],
+  "expectedText": [
+   "7 ngày làm việc"
+  ],
+  "type": "factual",
+  "wave": 1
+ },
+ {
+  "question": "Theo quy định của chi nhánh Đà Nẵng, đơn vị nào bố trí trực sự cố ngoài giờ?",
+  "expectedSources": [
+   "Quy trình xử lý sự cố công nghệ thông tin – Chi nhánh Đà Nẵng"
+  ],
+  "expectedText": [
+   "Ban Giám đốc chi nhánh"
+  ],
+  "type": "relational",
+  "wave": 1
+ },
+ {
+  "question": "Theo quy định của chi nhánh Đà Nẵng, báo cáo phân tích nguyên nhân sự cố phải xong trong bao lâu?",
+  "expectedSources": [
+   "Quy trình xử lý sự cố công nghệ thông tin – Chi nhánh Đà Nẵng"
+  ],
+  "expectedText": [
+   "10 ngày làm việc"
+  ],
+  "type": "factual",
+  "wave": 1
+ },
+ {
+  "question": "Theo quy định của chi nhánh Hà Nội, hợp đồng trên 2 tỷ đồng do ai ký?",
+  "expectedSources": [
+   "Quy trình phê duyệt hợp đồng – Chi nhánh Hà Nội"
+  ],
+  "expectedText": [
+   "Chủ tịch Hội đồng quản trị"
+  ],
+  "type": "factual",
+  "wave": 1
+ },
+ {
+  "question": "Theo quy định của chi nhánh Hà Nội, bản gốc hợp đồng được lưu ở đâu?",
+  "expectedSources": [
+   "Quy trình phê duyệt hợp đồng – Chi nhánh Hà Nội"
+  ],
+  "expectedText": [
+   "Phòng Mua hàng"
+  ],
+  "type": "relational",
+  "wave": 1
+ },
+ {
+  "question": "Theo quy định của chi nhánh Hà Nội, sự cố mức 1 phải được phản hồi trong bao lâu?",
+  "expectedSources": [
+   "Quy trình xử lý sự cố công nghệ thông tin – Chi nhánh Hà Nội"
+  ],
+  "expectedText": [
+   "20 phút"
+  ],
+  "type": "factual",
+  "wave": 1
+ },
+ {
+  "question": "RTO cho hệ thống trọng yếu theo quy định của chi nhánh Hà Nội là bao nhiêu?",
+  "expectedSources": [
+   "Quy trình xử lý sự cố công nghệ thông tin – Chi nhánh Hà Nội"
+  ],
+  "expectedText": [
+   "8 giờ"
+  ],
+  "type": "factual",
+  "wave": 1
+ },
+ {
+  "question": "Theo quy định của chi nhánh Hà Nội, phụ cấp điện thoại hằng tháng của nhân viên kinh doanh là bao nhiêu?",
+  "expectedSources": [
+   "Quy chế lương thưởng – Chi nhánh Hà Nội"
+  ],
+  "expectedText": [
+   "300.000 đồng"
+  ],
+  "type": "factual",
+  "wave": 1
+ },
+ {
+  "question": "Theo quy định của chi nhánh Hà Nội, xét tăng lương mấy lần mỗi năm?",
+  "expectedSources": [
+   "Quy chế lương thưởng – Chi nhánh Hà Nội"
+  ],
+  "expectedText": [
+   "1 lần"
+  ],
+  "type": "factual",
+  "wave": 1
+ },
+ {
+  "question": "Theo quy định năm 2025 của toàn công ty, quà sinh nhật nhân viên trị giá bao nhiêu?",
+  "expectedSources": [
+   "Chính sách phúc lợi – ban hành năm 2025"
+  ],
+  "expectedText": [
+   "600.000 đồng"
+  ],
+  "type": "factual",
+  "wave": 1
+ },
+ {
+  "question": "Theo quy định năm 2025 của toàn công ty, hạn mức bảo hiểm sức khỏe mỗi năm là bao nhiêu?",
+  "expectedSources": [
+   "Chính sách phúc lợi – ban hành năm 2025"
+  ],
+  "expectedText": [
+   "50.000.000 đồng"
+  ],
+  "type": "factual",
+  "wave": 1
+ },
+ {
+  "question": "Theo quy định của chi nhánh Hà Nội, nghi ngờ lộ lọt dữ liệu phải báo cho đơn vị nào?",
+  "expectedSources": [
+   "Chính sách bảo mật thông tin – Chi nhánh Hà Nội"
+  ],
+  "expectedText": [
+   "Phòng Kế toán"
+  ],
+  "type": "relational",
+  "wave": 1
+ },
+ {
+  "question": "Theo quy định của chi nhánh Hà Nội, mật khẩu phải đổi định kỳ bao lâu một lần?",
+  "expectedSources": [
+   "Chính sách bảo mật thông tin – Chi nhánh Hà Nội"
+  ],
+  "expectedText": [
+   "120 ngày"
+  ],
+  "type": "factual",
+  "wave": 1
+ },
+ {
+  "question": "Theo quy định của chi nhánh Hà Nội, phải đăng ký làm việc từ xa trước bao lâu?",
+  "expectedSources": [
+   "Quy định làm việc từ xa – Chi nhánh Hà Nội"
+  ],
+  "expectedText": [
+   "48 giờ"
+  ],
+  "type": "factual",
+  "wave": 1
+ },
+ {
+  "question": "Theo quy định của chi nhánh Hà Nội, khung giờ bắt buộc trực tuyến khi làm việc từ xa là gì?",
+  "expectedSources": [
+   "Quy định làm việc từ xa – Chi nhánh Hà Nội"
+  ],
+  "expectedText": [
+   "8 giờ 30 đến 11 giờ 30"
+  ],
+  "type": "factual",
+  "wave": 1
+ },
+ {
+  "question": "Theo quy định của chi nhánh TP. Hồ Chí Minh, chia sẻ dữ liệu mật ra ngoài cần phê duyệt của đơn vị nào?",
+  "expectedSources": [
+   "Quy định sử dụng email và dữ liệu – Chi nhánh TP. Hồ Chí Minh"
+  ],
+  "expectedText": [
+   "Phòng Công nghệ thông tin"
+  ],
+  "type": "relational",
+  "wave": 1
+ },
+ {
+  "question": "Theo quy định của chi nhánh TP. Hồ Chí Minh, mỗi hộp thư được cấp dung lượng bao nhiêu?",
+  "expectedSources": [
+   "Quy định sử dụng email và dữ liệu – Chi nhánh TP. Hồ Chí Minh"
+  ],
+  "expectedText": [
+   "70 GB"
+  ],
+  "type": "factual",
+  "wave": 1
+ },
+ {
+  "question": "Theo quy định của chi nhánh Đà Nẵng, khung giờ bắt buộc trực tuyến khi làm việc từ xa là gì?",
+  "expectedSources": [
+   "Quy định làm việc từ xa – Chi nhánh Đà Nẵng"
+  ],
+  "expectedText": [
+   "13 giờ 30 đến 16 giờ 30"
+  ],
+  "type": "factual",
+  "wave": 1
+ },
+ {
+  "question": "Theo quy định của chi nhánh Đà Nẵng, nhân viên được làm việc từ xa tối đa bao nhiêu ngày mỗi tuần?",
+  "expectedSources": [
+   "Quy định làm việc từ xa – Chi nhánh Đà Nẵng"
+  ],
+  "expectedText": [
+   "1 ngày"
+  ],
+  "type": "factual",
+  "wave": 1
+ },
+ {
+  "question": "Theo quy định năm 2025 của toàn công ty, kết quả đánh giá có bao nhiêu mức?",
+  "expectedSources": [
+   "Quy định đánh giá hiệu suất – ban hành năm 2025"
+  ],
+  "expectedText": [
+   "4"
+  ],
+  "type": "factual",
+  "wave": 1
+ },
+ {
+  "question": "Theo quy định năm 2025 của toàn công ty, hiệu suất được đánh giá bao lâu một lần?",
+  "expectedSources": [
+   "Quy định đánh giá hiệu suất – ban hành năm 2025"
+  ],
+  "expectedText": [
+   "3 tháng"
+  ],
+  "type": "factual",
+  "wave": 1
+ },
+ {
+  "question": "Theo quy định của chi nhánh TP. Hồ Chí Minh, khiếu nại phải giải quyết dứt điểm trong bao lâu?",
+  "expectedSources": [
+   "Chính sách chăm sóc khách hàng – Chi nhánh TP. Hồ Chí Minh"
+  ],
+  "expectedText": [
+   "9 ngày làm việc"
+  ],
+  "type": "factual",
+  "wave": 1
+ },
+ {
+  "question": "Theo quy định của chi nhánh TP. Hồ Chí Minh, khảo sát mức độ hài lòng thực hiện bao lâu một lần?",
+  "expectedSources": [
+   "Chính sách chăm sóc khách hàng – Chi nhánh TP. Hồ Chí Minh"
+  ],
+  "expectedText": [
+   "1 tháng"
+  ],
+  "type": "factual",
+  "wave": 1
+ },
+ {
+  "question": "Theo quy định của chi nhánh TP. Hồ Chí Minh, sự cố mức 1 phải được phản hồi trong bao lâu?",
+  "expectedSources": [
+   "Quy trình xử lý sự cố công nghệ thông tin – Chi nhánh TP. Hồ Chí Minh"
+  ],
+  "expectedText": [
+   "5 phút"
+  ],
+  "type": "factual",
+  "wave": 1
+ },
+ {
+  "question": "Theo quy định của chi nhánh TP. Hồ Chí Minh, thời gian phản hồi sự cố mức 2 là bao lâu?",
+  "expectedSources": [
+   "Quy trình xử lý sự cố công nghệ thông tin – Chi nhánh TP. Hồ Chí Minh"
+  ],
+  "expectedText": [
+   "6 giờ"
+  ],
+  "type": "factual",
+  "wave": 1
+ },
+ {
+  "question": "Theo quy định của chi nhánh Hà Nội, tệp đính kèm gửi ra ngoài tối đa bao nhiêu?",
+  "expectedSources": [
+   "Quy định sử dụng email và dữ liệu – Chi nhánh Hà Nội"
+  ],
+  "expectedText": [
+   "10 MB"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo quy định của chi nhánh Hà Nội, mỗi hộp thư được cấp dung lượng bao nhiêu?",
+  "expectedSources": [
+   "Quy định sử dụng email và dữ liệu – Chi nhánh Hà Nội"
+  ],
+  "expectedText": [
+   "30 GB"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo quy định của chi nhánh Đà Nẵng, tài sản được kiểm kê mấy lần mỗi năm?",
+  "expectedSources": [
+   "Quy định quản lý tài sản – Chi nhánh Đà Nẵng"
+  ],
+  "expectedText": [
+   "3 lần"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo quy định của chi nhánh Đà Nẵng, mất tài sản phải báo cáo trong bao lâu?",
+  "expectedSources": [
+   "Quy định quản lý tài sản – Chi nhánh Đà Nẵng"
+  ],
+  "expectedText": [
+   "40 giờ"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo quy định năm 2025 của toàn công ty, bữa tiếp khách trên 10 triệu đồng do ai phê duyệt trước?",
+  "expectedSources": [
+   "Quy định chi tiêu tiếp khách – ban hành năm 2025"
+  ],
+  "expectedText": [
+   "Phòng Chăm sóc khách hàng"
+  ],
+  "type": "relational",
+  "wave": 2
+ },
+ {
+  "question": "Theo quy định năm 2025 của toàn công ty, quà tặng đối tác tối đa bao nhiêu mỗi lần?",
+  "expectedSources": [
+   "Quy định chi tiêu tiếp khách – ban hành năm 2025"
+  ],
+  "expectedText": [
+   "1.750.000 đồng"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo quy định của chi nhánh Hà Nội, trang phục bảo hộ được cấp phát bao lâu một lần?",
+  "expectedSources": [
+   "Quy định an toàn lao động – Chi nhánh Hà Nội"
+  ],
+  "expectedText": [
+   "6 tháng"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo quy định của chi nhánh Hà Nội, tai nạn lao động phải báo cáo trong bao lâu?",
+  "expectedSources": [
+   "Quy định an toàn lao động – Chi nhánh Hà Nội"
+  ],
+  "expectedText": [
+   "20 giờ"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo quy định của chi nhánh Đà Nẵng, xét tăng lương mấy lần mỗi năm?",
+  "expectedSources": [
+   "Quy chế lương thưởng – Chi nhánh Đà Nẵng"
+  ],
+  "expectedText": [
+   "2 lần"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo quy định của chi nhánh Đà Nẵng, thưởng tháng 13 bằng bao nhiêu lần lương cơ bản?",
+  "expectedSources": [
+   "Quy chế lương thưởng – Chi nhánh Đà Nẵng"
+  ],
+  "expectedText": [
+   "2,0 lần"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo sổ tay của An Phát Logistics, khiếu nại phải giải quyết dứt điểm trong bao lâu?",
+  "expectedSources": [
+   "Sổ tay nhân viên – An Phát Logistics"
+  ],
+  "expectedText": [
+   "10 ngày làm việc"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo sổ tay của An Phát Logistics, tài sản được kiểm kê mấy lần mỗi năm?",
+  "expectedSources": [
+   "Sổ tay nhân viên – An Phát Logistics"
+  ],
+  "expectedText": [
+   "4 lần"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo sổ tay của An Phát Logistics, hạn mức bảo hiểm sức khỏe mỗi năm là bao nhiêu?",
+  "expectedSources": [
+   "Sổ tay nhân viên – An Phát Logistics"
+  ],
+  "expectedText": [
+   "150.000.000 đồng"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo sổ tay của An Phát Logistics, mức tạm ứng cho nhà cung cấp tối đa bao nhiêu phần trăm giá trị hợp đồng?",
+  "expectedSources": [
+   "Sổ tay nhân viên – An Phát Logistics"
+  ],
+  "expectedText": [
+   "15 %"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo sổ tay của An Phát Logistics, đơn vị nào thẩm định năng lực nhà cung cấp mới?",
+  "expectedSources": [
+   "Sổ tay nhân viên – An Phát Logistics"
+  ],
+  "expectedText": [
+   "Phòng Mua hàng"
+  ],
+  "type": "relational",
+  "wave": 2
+ },
+ {
+  "question": "Theo sổ tay của An Phát Logistics, bữa tiếp khách trên 10 triệu đồng do ai phê duyệt trước?",
+  "expectedSources": [
+   "Sổ tay nhân viên – An Phát Logistics"
+  ],
+  "expectedText": [
+   "Ban Giám đốc chi nhánh"
+  ],
+  "type": "relational",
+  "wave": 2
+ },
+ {
+  "question": "Theo quy định của chi nhánh TP. Hồ Chí Minh, thưởng tháng 13 bằng bao nhiêu lần lương cơ bản?",
+  "expectedSources": [
+   "Quy chế lương thưởng – Chi nhánh TP. Hồ Chí Minh"
+  ],
+  "expectedText": [
+   "0,5 lần"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo quy định của chi nhánh TP. Hồ Chí Minh, xét tăng lương mấy lần mỗi năm?",
+  "expectedSources": [
+   "Quy chế lương thưởng – Chi nhánh TP. Hồ Chí Minh"
+  ],
+  "expectedText": [
+   "2 lần"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo quy định năm 2024 của toàn công ty, nghỉ ốm từ bao nhiêu ngày phải có giấy xác nhận y tế?",
+  "expectedSources": [
+   "Nội quy lao động – ban hành năm 2024"
+  ],
+  "expectedText": [
+   "3 ngày"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo quy định năm 2024 của toàn công ty, thời gian thử việc của nhân viên chuyên môn là bao lâu?",
+  "expectedSources": [
+   "Nội quy lao động – ban hành năm 2024"
+  ],
+  "expectedText": [
+   "45 ngày"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo quy định của chi nhánh Đà Nẵng, tổng đài chăm sóc khách hàng hoạt động khung giờ nào?",
+  "expectedSources": [
+   "Chính sách chăm sóc khách hàng – Chi nhánh Đà Nẵng"
+  ],
+  "expectedText": [
+   "7 giờ đến 22 giờ"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo quy định của chi nhánh Đà Nẵng, khiếu nại phải được phản hồi lần đầu trong bao lâu?",
+  "expectedSources": [
+   "Chính sách chăm sóc khách hàng – Chi nhánh Đà Nẵng"
+  ],
+  "expectedText": [
+   "4 giờ"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo quy định của chi nhánh TP. Hồ Chí Minh, người lao động được khám sức khỏe định kỳ mấy lần mỗi năm?",
+  "expectedSources": [
+   "Quy định an toàn lao động – Chi nhánh TP. Hồ Chí Minh"
+  ],
+  "expectedText": [
+   "1 lần"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo quy định của chi nhánh TP. Hồ Chí Minh, đơn vị nào phụ trách an toàn, vệ sinh lao động?",
+  "expectedSources": [
+   "Quy định an toàn lao động – Chi nhánh TP. Hồ Chí Minh"
+  ],
+  "expectedText": [
+   "Phòng Chăm sóc khách hàng"
+  ],
+  "type": "relational",
+  "wave": 2
+ },
+ {
+  "question": "Theo quy định của chi nhánh Đà Nẵng, đề nghị gia hạn hợp đồng phải gửi trước bao lâu?",
+  "expectedSources": [
+   "Quy trình phê duyệt hợp đồng – Chi nhánh Đà Nẵng"
+  ],
+  "expectedText": [
+   "55 ngày"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo quy định của chi nhánh Đà Nẵng, hợp đồng trên 2 tỷ đồng do ai ký?",
+  "expectedSources": [
+   "Quy trình phê duyệt hợp đồng – Chi nhánh Đà Nẵng"
+  ],
+  "expectedText": [
+   "Tổng Giám đốc"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Hồ sơ mua sắm được lưu trữ tối thiểu bao lâu theo sổ tay của An Phát Software?",
+  "expectedSources": [
+   "Sổ tay nhân viên – An Phát Software"
+  ],
+  "expectedText": [
+   "6 năm"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Số máy nội bộ để báo sự cố công nghệ thông tin theo sổ tay của An Phát Software là gì?",
+  "expectedSources": [
+   "Sổ tay nhân viên – An Phát Software"
+  ],
+  "expectedText": [
+   "6425"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo sổ tay của An Phát Software, nhân viên được hỗ trợ trên 20 triệu đồng phải cam kết làm việc bao lâu?",
+  "expectedSources": [
+   "Sổ tay nhân viên – An Phát Software"
+  ],
+  "expectedText": [
+   "24 tháng"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo sổ tay của An Phát Software, thời gian phản hồi sự cố mức 2 là bao lâu?",
+  "expectedSources": [
+   "Sổ tay nhân viên – An Phát Software"
+  ],
+  "expectedText": [
+   "1 giờ"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo sổ tay của An Phát Software, bản gốc hợp đồng được lưu ở đâu?",
+  "expectedSources": [
+   "Sổ tay nhân viên – An Phát Software"
+  ],
+  "expectedText": [
+   "Phòng Kiểm soát nội bộ"
+  ],
+  "type": "relational",
+  "wave": 2
+ },
+ {
+  "question": "Theo sổ tay của An Phát Software, khiếu nại phải được phản hồi lần đầu trong bao lâu?",
+  "expectedSources": [
+   "Sổ tay nhân viên – An Phát Software"
+  ],
+  "expectedText": [
+   "10 giờ"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo quy định năm 2024 của toàn công ty, thiết bị phần cứng được bảo hành bao lâu?",
+  "expectedSources": [
+   "Chính sách bảo hành sản phẩm – ban hành năm 2024"
+  ],
+  "expectedText": [
+   "36 tháng"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo quy định năm 2024 của toàn công ty, thiết bị lỗi được đổi mới trong bao lâu đầu tiên?",
+  "expectedSources": [
+   "Chính sách bảo hành sản phẩm – ban hành năm 2024"
+  ],
+  "expectedText": [
+   "30 ngày"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo quy định của chi nhánh Hà Nội, đơn vị nào phê duyệt chuyến công tác trên 5 ngày?",
+  "expectedSources": [
+   "Quy chế công tác phí – Chi nhánh Hà Nội"
+  ],
+  "expectedText": [
+   "Phòng Pháp chế"
+  ],
+  "type": "relational",
+  "wave": 2
+ },
+ {
+  "question": "Hồ sơ thanh toán công tác phí phải nộp trong bao lâu theo quy định của chi nhánh Hà Nội?",
+  "expectedSources": [
+   "Quy chế công tác phí – Chi nhánh Hà Nội"
+  ],
+  "expectedText": [
+   "10 ngày làm việc"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo quy định của chi nhánh Đà Nẵng, trang phục bảo hộ được cấp phát bao lâu một lần?",
+  "expectedSources": [
+   "Quy định an toàn lao động – Chi nhánh Đà Nẵng"
+  ],
+  "expectedText": [
+   "18 tháng"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo quy định của chi nhánh Đà Nẵng, diễn tập phòng cháy chữa cháy tổ chức mấy lần mỗi năm?",
+  "expectedSources": [
+   "Quy định an toàn lao động – Chi nhánh Đà Nẵng"
+  ],
+  "expectedText": [
+   "2 lần"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo quy định của chi nhánh Đà Nẵng, nhu cầu đào tạo năm sau phải đăng ký trước ngày nào?",
+  "expectedSources": [
+   "Quy chế đào tạo và phát triển – Chi nhánh Đà Nẵng"
+  ],
+  "expectedText": [
+   "ngày 15 tháng 12"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo quy định của chi nhánh Đà Nẵng, nhân viên được hỗ trợ trên 20 triệu đồng phải cam kết làm việc bao lâu?",
+  "expectedSources": [
+   "Quy chế đào tạo và phát triển – Chi nhánh Đà Nẵng"
+  ],
+  "expectedText": [
+   "36 tháng"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo quy định năm 2024 của toàn công ty, hiệu suất được đánh giá bao lâu một lần?",
+  "expectedSources": [
+   "Quy định đánh giá hiệu suất – ban hành năm 2024"
+  ],
+  "expectedText": [
+   "3 tháng"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo quy định năm 2024 của toàn công ty, kết quả đánh giá có bao nhiêu mức?",
+  "expectedSources": [
+   "Quy định đánh giá hiệu suất – ban hành năm 2024"
+  ],
+  "expectedText": [
+   "5"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo quy định của chi nhánh Đà Nẵng, nhân viên phải đào tạo an toàn thông tin bao nhiêu lần mỗi năm?",
+  "expectedSources": [
+   "Chính sách bảo mật thông tin – Chi nhánh Đà Nẵng"
+  ],
+  "expectedText": [
+   "3 lần"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo quy định của chi nhánh Đà Nẵng, mật khẩu phải có tối thiểu bao nhiêu ký tự?",
+  "expectedSources": [
+   "Chính sách bảo mật thông tin – Chi nhánh Đà Nẵng"
+  ],
+  "expectedText": [
+   "14 ký tự"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo quy định năm 2024 của toàn công ty, quà sinh nhật nhân viên trị giá bao nhiêu?",
+  "expectedSources": [
+   "Chính sách phúc lợi – ban hành năm 2024"
+  ],
+  "expectedText": [
+   "500.000 đồng"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo quy định năm 2024 của toàn công ty, nhân viên thâm niên trên 5 năm được nghỉ thêm bao nhiêu ngày?",
+  "expectedSources": [
+   "Chính sách phúc lợi – ban hành năm 2024"
+  ],
+  "expectedText": [
+   "2 ngày"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo quy định năm 2025 của toàn công ty, yêu cầu bảo hành được phản hồi trong bao lâu?",
+  "expectedSources": [
+   "Chính sách bảo hành sản phẩm – ban hành năm 2025"
+  ],
+  "expectedText": [
+   "44 giờ"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo quy định năm 2025 của toàn công ty, thiết bị phần cứng được bảo hành bao lâu?",
+  "expectedSources": [
+   "Chính sách bảo hành sản phẩm – ban hành năm 2025"
+  ],
+  "expectedText": [
+   "36 tháng"
+  ],
+  "type": "factual",
+  "wave": 2
+ },
+ {
+  "question": "Theo quy định của chi nhánh TP. Hồ Chí Minh, chuyến công tác nước ngoài phải đăng ký trước bao lâu?",
+  "expectedSources": [
+   "Quy chế công tác phí – Chi nhánh TP. Hồ Chí Minh"
+  ],
+  "expectedText": [
+   "22 ngày"
+  ],
+  "type": "factual",
+  "wave": 3
+ },
+ {
+  "question": "Mức khoán tiền thuê phòng nghỉ tối đa mỗi đêm theo quy định của chi nhánh TP. Hồ Chí Minh là bao nhiêu?",
+  "expectedSources": [
+   "Quy chế công tác phí – Chi nhánh TP. Hồ Chí Minh"
+  ],
+  "expectedText": [
+   "700.000 đồng"
+  ],
+  "type": "factual",
+  "wave": 3
+ },
+ {
+  "question": "Theo quy định của chi nhánh Hà Nội, máy tính xách tay khấu hao trong bao lâu?",
+  "expectedSources": [
+   "Quy định quản lý tài sản – Chi nhánh Hà Nội"
+  ],
+  "expectedText": [
+   "4 năm"
+  ],
+  "type": "factual",
+  "wave": 3
+ },
+ {
+  "question": "Theo quy định của chi nhánh Hà Nội, tài sản được kiểm kê mấy lần mỗi năm?",
+  "expectedSources": [
+   "Quy định quản lý tài sản – Chi nhánh Hà Nội"
+  ],
+  "expectedText": [
+   "3 lần"
+  ],
+  "type": "factual",
+  "wave": 3
+ },
+ {
+  "question": "Theo quy định năm 2025 của toàn công ty, giờ làm việc buổi sáng bắt đầu lúc mấy giờ?",
+  "expectedSources": [
+   "Nội quy lao động – ban hành năm 2025"
+  ],
+  "expectedText": [
+   "8 giờ"
+  ],
+  "type": "factual",
+  "wave": 3
+ },
+ {
+  "question": "Theo quy định năm 2025 của toàn công ty, đi muộn quá 3 lần trong tháng bị trừ bao nhiêu?",
+  "expectedSources": [
+   "Nội quy lao động – ban hành năm 2025"
+  ],
+  "expectedText": [
+   "200.000 đồng"
+  ],
+  "type": "factual",
+  "wave": 3
+ },
+ {
+  "question": "Theo quy định của chi nhánh TP. Hồ Chí Minh, khung giờ bắt buộc trực tuyến khi làm việc từ xa là gì?",
+  "expectedSources": [
+   "Quy định làm việc từ xa – Chi nhánh TP. Hồ Chí Minh"
+  ],
+  "expectedText": [
+   "8 giờ 30 đến 11 giờ 30"
+  ],
+  "type": "factual",
+  "wave": 3
+ },
+ {
+  "question": "Theo quy định của chi nhánh TP. Hồ Chí Minh, nhân viên được làm việc từ xa tối đa bao nhiêu ngày mỗi tuần?",
+  "expectedSources": [
+   "Quy định làm việc từ xa – Chi nhánh TP. Hồ Chí Minh"
+  ],
+  "expectedText": [
+   "2 ngày"
+  ],
+  "type": "factual",
+  "wave": 3
+ },
+ {
+  "question": "Theo quy định của chi nhánh Đà Nẵng, dữ liệu máy chủ tệp được sao lưu với tần suất nào?",
+  "expectedSources": [
+   "Quy định sử dụng email và dữ liệu – Chi nhánh Đà Nẵng"
+  ],
+  "expectedText": [
+   "hằng ngày"
+  ],
+  "type": "factual",
+  "wave": 3
+ },
+ {
+  "question": "Theo quy định của chi nhánh Đà Nẵng, thư điện tử được lưu trữ tối thiểu bao lâu?",
+  "expectedSources": [
+   "Quy định sử dụng email và dữ liệu – Chi nhánh Đà Nẵng"
+  ],
+  "expectedText": [
+   "8 năm"
+  ],
+  "type": "factual",
+  "wave": 3
+ },
+ {
+  "question": "Theo quy định của chi nhánh Hà Nội, gói mua sắm trên 200 triệu đồng do ai phê duyệt?",
+  "expectedSources": [
+   "Quy trình mua sắm – Chi nhánh Hà Nội"
+  ],
+  "expectedText": [
+   "Phòng Kế toán"
+  ],
+  "type": "relational",
+  "wave": 3
+ },
+ {
+  "question": "Theo quy định của chi nhánh Hà Nội, mức tạm ứng cho nhà cung cấp tối đa bao nhiêu phần trăm giá trị hợp đồng?",
+  "expectedSources": [
+   "Quy trình mua sắm – Chi nhánh Hà Nội"
+  ],
+  "expectedText": [
+   "20 %"
+  ],
+  "type": "factual",
+  "wave": 3
+ },
+ {
+  "question": "Hồ sơ mua sắm được lưu trữ tối thiểu bao lâu theo quy định của chi nhánh TP. Hồ Chí Minh?",
+  "expectedSources": [
+   "Quy trình mua sắm – Chi nhánh TP. Hồ Chí Minh"
+  ],
+  "expectedText": [
+   "7 năm"
+  ],
+  "type": "factual",
+  "wave": 3
+ },
+ {
+  "question": "Theo quy định của chi nhánh TP. Hồ Chí Minh, mức tạm ứng cho nhà cung cấp tối đa bao nhiêu phần trăm giá trị hợp đồng?",
+  "expectedSources": [
+   "Quy trình mua sắm – Chi nhánh TP. Hồ Chí Minh"
+  ],
+  "expectedText": [
+   "45 %"
+  ],
+  "type": "factual",
+  "wave": 3
+ },
+ {
+  "question": "Theo quy định của chi nhánh TP. Hồ Chí Minh, mật khẩu phải đổi định kỳ bao lâu một lần?",
+  "expectedSources": [
+   "Chính sách bảo mật thông tin – Chi nhánh TP. Hồ Chí Minh"
+  ],
+  "expectedText": [
+   "180 ngày"
+  ],
+  "type": "factual",
+  "wave": 3
+ },
+ {
+  "question": "Theo quy định của chi nhánh TP. Hồ Chí Minh, nghi ngờ lộ lọt dữ liệu phải báo cho đơn vị nào?",
+  "expectedSources": [
+   "Chính sách bảo mật thông tin – Chi nhánh TP. Hồ Chí Minh"
+  ],
+  "expectedText": [
+   "Phòng Kế toán"
+  ],
+  "type": "relational",
+  "wave": 3
+ },
+ {
+  "question": "Theo quy định của chi nhánh Hà Nội, nhu cầu đào tạo năm sau phải đăng ký trước ngày nào?",
+  "expectedSources": [
+   "Quy chế đào tạo và phát triển – Chi nhánh Hà Nội"
+  ],
+  "expectedText": [
+   "ngày 1 tháng 12"
+  ],
+  "type": "factual",
+  "wave": 3
+ },
+ {
+  "question": "Theo quy định của chi nhánh Hà Nội, mỗi nhân viên phải đào tạo tối thiểu bao nhiêu giờ mỗi năm?",
+  "expectedSources": [
+   "Quy chế đào tạo và phát triển – Chi nhánh Hà Nội"
+  ],
+  "expectedText": [
+   "52 giờ"
+  ],
+  "type": "factual",
+  "wave": 3
+ },
+ {
+  "question": "Theo quy định của chi nhánh TP. Hồ Chí Minh, công ty hỗ trợ bao nhiêu phần trăm học phí khóa học bên ngoài?",
+  "expectedSources": [
+   "Quy chế đào tạo và phát triển – Chi nhánh TP. Hồ Chí Minh"
+  ],
+  "expectedText": [
+   "40 %"
+  ],
+  "type": "factual",
+  "wave": 3
+ },
+ {
+  "question": "Theo quy định của chi nhánh TP. Hồ Chí Minh, nhân viên được hỗ trợ trên 20 triệu đồng phải cam kết làm việc bao lâu?",
+  "expectedSources": [
+   "Quy chế đào tạo và phát triển – Chi nhánh TP. Hồ Chí Minh"
+  ],
+  "expectedText": [
+   "30 tháng"
+  ],
+  "type": "factual",
+  "wave": 3
+ },
+ {
+  "question": "Hồ sơ thanh toán công tác phí phải nộp trong bao lâu theo quy định của chi nhánh Đà Nẵng?",
+  "expectedSources": [
+   "Quy chế công tác phí – Chi nhánh Đà Nẵng"
+  ],
+  "expectedText": [
+   "11 ngày làm việc"
+  ],
+  "type": "factual",
+  "wave": 3
+ },
+ {
+  "question": "Mức khoán tiền thuê phòng nghỉ tối đa mỗi đêm theo quy định của chi nhánh Đà Nẵng là bao nhiêu?",
+  "expectedSources": [
+   "Quy chế công tác phí – Chi nhánh Đà Nẵng"
+  ],
+  "expectedText": [
+   "500.000 đồng"
+  ],
+  "type": "factual",
+  "wave": 3
+ },
+ {
+  "question": "Theo quy định của chi nhánh Đà Nẵng, đơn vị nào thẩm định năng lực nhà cung cấp mới?",
+  "expectedSources": [
+   "Quy trình mua sắm – Chi nhánh Đà Nẵng"
+  ],
+  "expectedText": [
+   "Phòng Kiểm soát nội bộ"
+  ],
+  "type": "relational",
+  "wave": 3
+ },
+ {
+  "question": "Theo quy định của chi nhánh Đà Nẵng, gói mua sắm từ bao nhiêu thì phải có ba báo giá?",
+  "expectedSources": [
+   "Quy trình mua sắm – Chi nhánh Đà Nẵng"
+  ],
+  "expectedText": [
+   "95.000.000 đồng"
+  ],
+  "type": "factual",
+  "wave": 3
+ },
+ {
+  "question": "Theo quy định năm 2024 của toàn công ty, chứng từ tiếp khách phải nộp trong bao lâu?",
+  "expectedSources": [
+   "Quy định chi tiêu tiếp khách – ban hành năm 2024"
+  ],
+  "expectedText": [
+   "5 ngày làm việc"
+  ],
+  "type": "factual",
+  "wave": 3
+ },
+ {
+  "question": "Theo quy định năm 2024 của toàn công ty, chi tiếp khách tối đa mỗi khách mỗi bữa là bao nhiêu?",
+  "expectedSources": [
+   "Quy định chi tiêu tiếp khách – ban hành năm 2024"
+  ],
+  "expectedText": [
+   "700.000 đồng"
+  ],
+  "type": "factual",
+  "wave": 3
+ },
+ {
+  "question": "Theo quy định năm 2025 của toàn công ty, người lao động được nghỉ phép năm bao nhiêu ngày?",
+  "expectedSources": [
+   "Nội quy lao động – ban hành năm 2025"
+  ],
+  "expectedText": [
+   "12 ngày"
+  ],
+  "type": "version",
+  "wave": 3
+ },
+ {
+  "question": "Theo quy định năm 2025 của toàn công ty, đi muộn quá 3 lần trong tháng bị trừ bao nhiêu?",
+  "expectedSources": [
+   "Nội quy lao động – ban hành năm 2025"
+  ],
+  "expectedText": [
+   "200.000 đồng"
+  ],
+  "type": "version",
+  "wave": 3
+ },
+ {
+  "question": "Theo quy định năm 2025 của toàn công ty, ngân sách du lịch hằng năm mỗi người là bao nhiêu?",
+  "expectedSources": [
+   "Chính sách phúc lợi – ban hành năm 2025"
+  ],
+  "expectedText": [
+   "4.500.000 đồng"
+  ],
+  "type": "version",
+  "wave": 1
+ },
+ {
+  "question": "Theo quy định năm 2025 của toàn công ty, quà sinh nhật nhân viên trị giá bao nhiêu?",
+  "expectedSources": [
+   "Chính sách phúc lợi – ban hành năm 2025"
+  ],
+  "expectedText": [
+   "600.000 đồng"
+  ],
+  "type": "version",
+  "wave": 1
+ },
+ {
+  "question": "Theo quy định năm 2025 của toàn công ty, quà tặng đối tác tối đa bao nhiêu mỗi lần?",
+  "expectedSources": [
+   "Quy định chi tiêu tiếp khách – ban hành năm 2025"
+  ],
+  "expectedText": [
+   "1.750.000 đồng"
+  ],
+  "type": "version",
+  "wave": 2
+ },
+ {
+  "question": "Theo quy định năm 2025 của toàn công ty, bữa tiếp khách trên 10 triệu đồng do ai phê duyệt trước?",
+  "expectedSources": [
+   "Quy định chi tiêu tiếp khách – ban hành năm 2025"
+  ],
+  "expectedText": [
+   "Phòng Chăm sóc khách hàng"
+  ],
+  "type": "version",
+  "wave": 2
+ },
+ {
+  "question": "Theo quy định năm 2025 của toàn công ty, kết quả đánh giá có bao nhiêu mức?",
+  "expectedSources": [
+   "Quy định đánh giá hiệu suất – ban hành năm 2025"
+  ],
+  "expectedText": [
+   "4"
+  ],
+  "type": "version",
+  "wave": 1
+ },
+ {
+  "question": "Theo quy định năm 2025 của toàn công ty, nhân viên được khiếu nại kết quả đánh giá trong bao lâu?",
+  "expectedSources": [
+   "Quy định đánh giá hiệu suất – ban hành năm 2025"
+  ],
+  "expectedText": [
+   "6 ngày"
+  ],
+  "type": "version",
+  "wave": 1
+ },
+ {
+  "question": "Theo quy định năm 2025 của toàn công ty, yêu cầu bảo hành được phản hồi trong bao lâu?",
+  "expectedSources": [
+   "Chính sách bảo hành sản phẩm – ban hành năm 2025"
+  ],
+  "expectedText": [
+   "44 giờ"
+  ],
+  "type": "version",
+  "wave": 2
+ },
+ {
+  "question": "Theo quy định năm 2025 của toàn công ty, phần mềm được bảo hành bao lâu?",
+  "expectedSources": [
+   "Chính sách bảo hành sản phẩm – ban hành năm 2025"
+  ],
+  "expectedText": [
+   "6 tháng"
+  ],
+  "type": "version",
+  "wave": 2
+ }
+]

@@ -1,0 +1,92 @@
+{
+ "conflicts": [
+  {
+   "left": "Nội quy lao động – ban hành năm 2024",
+   "right": "Nội quy lao động – ban hành năm 2025",
+   "clause": "Nghỉ phép năm",
+   "old": "13 ngày",
+   "new": "12 ngày"
+  },
+  {
+   "left": "Nội quy lao động – ban hành năm 2024",
+   "right": "Nội quy lao động – ban hành năm 2025",
+   "clause": "Đi muộn",
+   "old": "100.000 đồng",
+   "new": "200.000 đồng"
+  },
+  {
+   "left": "Chính sách phúc lợi – ban hành năm 2024",
+   "right": "Chính sách phúc lợi – ban hành năm 2025",
+   "clause": "Du lịch",
+   "old": "3.000.000 đồng",
+   "new": "4.500.000 đồng"
+  },
+  {
+   "left": "Chính sách phúc lợi – ban hành năm 2024",
+   "right": "Chính sách phúc lợi – ban hành năm 2025",
+   "clause": "Quà sinh nhật",
+   "old": "500.000 đồng",
+   "new": "600.000 đồng"
+  },
+  {
+   "left": "Quy định chi tiêu tiếp khách – ban hành năm 2024",
+   "right": "Quy định chi tiêu tiếp khách – ban hành năm 2025",
+   "clause": "Quà tặng đối tác",
+   "old": "1.000.000 đồng",
+   "new": "1.750.000 đồng"
+  },
+  {
+   "left": "Quy định chi tiêu tiếp khách – ban hành năm 2024",
+   "right": "Quy định chi tiêu tiếp khách – ban hành năm 2025",
+   "clause": "Phê duyệt trước",
+   "old": "Phòng Công nghệ thông tin",
+   "new": "Phòng Chăm sóc khách hàng"
+  },
+  {
+   "left": "Quy định đánh giá hiệu suất – ban hành năm 2024",
+   "right": "Quy định đánh giá hiệu suất – ban hành năm 2025",
+   "clause": "Thang điểm",
+   "old": "5",
+   "new": "4"
+  },
+  {
+   "left": "Quy định đánh giá hiệu suất – ban hành năm 2024",
+   "right": "Quy định đánh giá hiệu suất – ban hành năm 2025",
+   "clause": "Khiếu nại kết quả",
+   "old": "5 ngày",
+   "new": "6 ngày"
+  },
+  {
+   "left": "Chính sách bảo hành sản phẩm – ban hành năm 2024",
+   "right": "Chính sách bảo hành sản phẩm – ban hành năm 2025",
+   "clause": "Phản hồi bảo hành",
+   "old": "12 giờ",
+   "new": "44 giờ"
+  },
+  {
+   "left": "Chính sách bảo hành sản phẩm – ban hành năm 2024",
+   "right": "Chính sách bảo hành sản phẩm – ban hành năm 2025",
+   "clause": "Thời hạn bảo hành phần mềm",
+   "old": "24 tháng",
+   "new": "6 tháng"
+  }
+ ],
+ "duplicates": [
+  {
+   "left": "Quy định quản lý tài sản – Chi nhánh TP. Hồ Chí Minh",
+   "right": "Quy định quản lý tài sản – Chi nhánh TP. Hồ Chí Minh (bản lưu)"
+  },
+  {
+   "left": "Quy trình phê duyệt hợp đồng – Chi nhánh TP. Hồ Chí Minh",
+   "right": "Quy trình phê duyệt hợp đồng – Chi nhánh TP. Hồ Chí Minh (bản lưu)"
+  },
+  {
+   "left": "Chính sách chăm sóc khách hàng – Chi nhánh Hà Nội",
+   "right": "Chính sách chăm sóc khách hàng – Chi nhánh Hà Nội (bản lưu)"
+  },
+  {
+   "left": "Quy trình xử lý sự cố công nghệ thông tin – Chi nhánh Đà Nẵng",
+   "right": "Quy trình xử lý sự cố công nghệ thông tin – Chi nhánh Đà Nẵng (bản lưu)"
+  }
+ ]
+}
