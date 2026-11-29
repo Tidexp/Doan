@@ -2,6 +2,19 @@ import { eq } from "drizzle-orm";
 import { db } from "./index";
 import { processingLogs, sources } from "./schema";
 
+type LogRow = typeof processingLogs.$inferInsert;
+
+/**
+ * Step logs are written without holding up the pipeline: each insert is a
+ * full round trip to the database (~250 ms on the hosted DB), eight per document.
+ */
+function writeLog(row: LogRow) {
+  void db
+    .insert(processingLogs)
+    .values(row)
+    .catch((error: unknown) => console.warn("Could not write processing log:", error));
+}
+
 export async function timedStep<T>(
   sourceId: string,
   step: string,
@@ -15,26 +28,17 @@ export async function timedStep<T>(
     const result = await fn();
     const durationMs = Math.round(performance.now() - started);
     console.timeEnd(label);
-    await db.insert(processingLogs).values({
-      sourceId,
-      step,
-      durationMs,
-      ok: true,
-      detail: extra ?? null,
-    });
+    writeLog({ sourceId, step, durationMs, ok: true, detail: extra ?? null });
     return result;
   } catch (error) {
     const durationMs = Math.round(performance.now() - started);
     console.timeEnd(label);
-    await db.insert(processingLogs).values({
+    writeLog({
       sourceId,
       step,
       durationMs,
       ok: false,
-      detail: {
-        ...extra,
-        error: error instanceof Error ? error.message : String(error),
-      },
+      detail: { ...extra, error: error instanceof Error ? error.message : String(error) },
     });
     throw error;
   }

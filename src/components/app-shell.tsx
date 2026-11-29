@@ -3,16 +3,19 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { signOut } from "next-auth/react";
-import { LogOut, LayoutDashboard, FileText, MessageSquare, Shield, User } from "lucide-react";
+import { LogOut, LayoutDashboard, FileText, MessageSquare, Network, Shield, ShieldAlert, User } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { ThemeToggle } from "./theme-toggle";
 
 const links = [
-  { href: "/dashboard", label: "Tổng quan", icon: LayoutDashboard, admin: false },
-  { href: "/documents", label: "Tài liệu", icon: FileText, admin: false },
-  { href: "/chat", label: "Hỏi đáp", icon: MessageSquare, admin: false },
-  { href: "/admin", label: "Quản trị", icon: Shield, admin: true },
-  { href: "/account", label: "Tài khoản", icon: User, admin: false },
+  { href: "/dashboard", label: "Tổng quan", icon: LayoutDashboard, roles: null },
+  { href: "/documents", label: "Tài liệu", icon: FileText, roles: null },
+  { href: "/chat", label: "Hỏi đáp", icon: MessageSquare, roles: null },
+  { href: "/graph", label: "Đồ thị", icon: Network, roles: null },
+  { href: "/admin", label: "Quản trị", icon: Shield, roles: ["admin"] },
+  // Managers review data quality for their department, without the rest of admin.
+  { href: "/admin/quality", label: "Chất lượng", icon: ShieldAlert, roles: ["manager"] },
+  { href: "/account", label: "Tài khoản", icon: User, roles: null },
 ];
 
 const roleLabels: Record<string, string> = {
@@ -33,7 +36,7 @@ export function AppShell({
 }) {
   const pathname = usePathname();
   const isChat = pathname.startsWith("/chat");
-  const visibleLinks = links.filter((link) => !link.admin || role === "admin");
+  const visibleLinks = links.filter((link) => !link.roles || link.roles.includes(role));
   const initials = name
     .split(/\s+/)
     .filter(Boolean)

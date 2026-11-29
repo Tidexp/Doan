@@ -1,13 +1,16 @@
 import { eq } from "drizzle-orm";
 import { getAiStatus } from "@/lib/ai-status";
-import { requireAdmin } from "@/lib/auth/guards";
+import { redirect } from "next/navigation";
+import { requireSession } from "@/lib/auth/guards";
 import { db } from "@/lib/db";
 import { departments, users } from "@/lib/db/schema";
 import { listConflicts, listDuplicatePairs } from "@/lib/quality";
 import AdminClient from "./admin-client";
 
 export default async function AdminPage() {
-  await requireAdmin();
+  const session = await requireSession();
+  if (session.user.role === "manager") redirect("/admin/quality");
+  if (session.user.role !== "admin") redirect("/documents");
 
   const [userRows, departmentRows, duplicateRows, conflictRows, ai] = await Promise.all([
     db

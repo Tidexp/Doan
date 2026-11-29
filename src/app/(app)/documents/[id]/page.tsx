@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { ReportWarning } from "@/components/report-warning";
 import {
   AlertCircle,
   AlertTriangle,
@@ -41,6 +42,7 @@ type Detail = {
   }>;
   conflicts?: Array<{
     id: string;
+    key: string;
     leftSourceId: string;
     leftTitle: string;
     rightSourceId: string;
@@ -50,15 +52,22 @@ type Detail = {
     leftText: string;
     rightText: string;
     reason: string | null;
+    status?: "open" | "resolved" | "dismissed";
+    review?: { status: "resolved" | "dismissed"; correctSourceId: string | null; note: string | null } | null;
   }>;
   duplicates?: Array<{
+    key: string;
     leftSourceId: string;
     leftTitle: string;
     rightSourceId: string;
     rightTitle: string;
     similarity: number;
     chunkPairs: number;
+    status?: "open" | "resolved" | "dismissed";
+    review?: { status: "resolved" | "dismissed"; correctSourceId: string | null; note: string | null } | null;
   }>;
+  myReports?: string[];
+  canReview?: boolean;
   logs: Array<{
     id: string;
     step: string;
@@ -163,6 +172,16 @@ export default function DocumentDetailPage() {
   const [reprocessing, setReprocessing] = useState(false);
   const [reprocessError, setReprocessError] = useState("");
   const awaitingReprocess = useRef(false);
+  const [myReports, setMyReports] = useState<Set<string>>(new Set());
+  const toggleReport = (key: string, on: boolean) =>
+    setMyReports((current) => {
+      const next = new Set(current);
+      if (on) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  /** Status seen by the last poll; a change means the detail is stale. */
+  const lastPolledStatus = useRef<string | null>(null);
 
   const reprocess = async () => {
     if (
@@ -200,7 +219,10 @@ export default function DocumentDetailPage() {
         return json as Detail;
       })
       .then((detail) => {
-        if (active) setData(detail);
+        if (!active) return;
+        lastPolledStatus.current = detail.source.status;
+        setMyReports(new Set(detail.myReports ?? []));
+        setData(detail);
       })
       .catch((error: unknown) => {
         if (!active) return;
@@ -248,9 +270,15 @@ export default function DocumentDetailPage() {
         if (!response.ok) {
           throw new Error(result.error ?? "Không thể cập nhật trạng thái.");
         }
-        // Reprocessing replaces every chunk, so reload the full detail once it finishes.
-        if (awaitingReprocess.current && ["completed", "failed"].includes(result.status)) {
-          awaitingReprocess.current = false;
+        // Chunks, conflicts, duplicates and logs are written as processing moves
+        // through its steps (conflicts last): reload the full detail on every status
+        // change, not only after a manual reprocess. Otherwise a page opened during
+        // processing keeps empty findings until the user refreshes.
+        const finished = ["completed", "failed"].includes(result.status);
+        const changed = lastPolledStatus.current !== result.status;
+        lastPolledStatus.current = result.status;
+        if ((awaitingReprocess.current && finished) || changed) {
+          if (finished) awaitingReprocess.current = false;
           if (active) setReloadKey((key) => key + 1);
         }
         if (active) {
@@ -559,6 +587,23 @@ export default function DocumentDetailPage() {
                     </Link>
                   )}
                   {conflict.reason && <p className="text-xs text-(--muted)">{conflict.reason}</p>}
+                  {conflict.status === "resolved" ? (
+                    <p className="text-xs font-medium text-(--success)">
+                      Đã được xử lý
+                      {conflict.review?.correctSourceId
+                        ? ` · giá trị đúng: “${conflict.review.correctSourceId === conflict.leftSourceId ? conflict.leftText : conflict.rightText}”`
+                        : ""}
+                      {conflict.review?.note ? ` · ${conflict.review.note}` : ""}
+                    </p>
+                  ) : (
+                    <ReportWarning
+                      kind="conflict"
+                      itemKey={conflict.key}
+                      reported={myReports.has(conflict.key)}
+                      canReview={Boolean(data.canReview)}
+                      onChange={(on) => toggleReport(conflict.key, on)}
+                    />
+                  )}
                 </div>
               </div>
             );
@@ -569,7 +614,7 @@ export default function DocumentDetailPage() {
             const otherTitle =
               duplicate.leftSourceId === params.id ? duplicate.rightTitle : duplicate.leftTitle;
             return (
-              <div key={otherId} className="flex items-start gap-2">
+              <div key={otherId} className="flex flex-wrap items-start gap-2">
                 <Copy size={16} className="mt-0.5 shrink-0 text-(--warning)" />
                 <p className="text-(--text)">
                   Gần trùng lặp với{" "}
@@ -580,6 +625,19 @@ export default function DocumentDetailPage() {
                     ({(duplicate.similarity * 100).toFixed(0)}% · {duplicate.chunkPairs} cặp đoạn)
                   </span>
                 </p>
+                <div className="basis-full pl-6">
+                  {duplicate.status === "resolved" ? (
+                    <p className="text-xs font-medium text-(--success)">Đã được xử lý</p>
+                  ) : (
+                    <ReportWarning
+                      kind="duplicate"
+                      itemKey={duplicate.key}
+                      reported={myReports.has(duplicate.key)}
+                      canReview={Boolean(data.canReview)}
+                      onChange={(on) => toggleReport(duplicate.key, on)}
+                    />
+                  )}
+                </div>
               </div>
             );
           })}

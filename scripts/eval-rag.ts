@@ -58,6 +58,7 @@ async function main() {
   const { eq } = await import("drizzle-orm");
   const { retrieveContext } = await import("../src/lib/langgraph/router");
   const { env } = await import("../src/lib/env");
+  const { retrievalHealth } = await import("../src/lib/rag/retrieve");
 
   const args = process.argv.slice(2);
   const file =
@@ -75,6 +76,17 @@ async function main() {
   console.log(`${cases.length} câu hỏi · ${allSourceIds.length} tài liệu · top-${k} · ${modes.join(", ")}\n`);
 
   const report: Record<string, { summary: ReturnType<typeof summarize>; cases: CaseResult[] }> = {};
+
+  const out = path.join(
+    process.cwd(),
+    "eval",
+    `results-${new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)}.json`,
+  );
+  // Written after every mode, so a run cut short (quota, network) keeps what it measured.
+  const save = async (data: typeof report) => {
+    await mkdir(path.join(process.cwd(), "eval"), { recursive: true });
+    await writeFile(out, JSON.stringify({ file, k, modes, report: data }, null, 2), "utf8");
+  };
 
   for (const mode of modes) {
     const results: CaseResult[] = [];
@@ -95,6 +107,12 @@ async function main() {
             testCase.expectedText.some((t) => normalize(chunk.content).includes(normalize(t)));
           return sourceOk && textOk;
         }) + 1;
+      if (retrievalHealth.vectorFailures) {
+        // A run without vector search measures something else: stop, keep what is done.
+        console.error(`\n✗ Tìm kiếm vector lỗi, dừng đánh giá: ${retrievalHealth.lastError}`);
+        await save(report);
+        process.exit(1);
+      }
       results.push({
         question: testCase.question,
         type: testCase.type ?? "-",
@@ -105,7 +123,11 @@ async function main() {
       process.stdout.write(rank ? "." : "x");
     }
     report[mode] = { summary: summarize(results), cases: results };
-    process.stdout.write(`  ${mode}\n`);
+    const s = report[mode].summary;
+    process.stdout.write(
+      `  ${mode}: hit@1 ${(s.hit1 * 100).toFixed(1)}% · hit@3 ${(s.hit3 * 100).toFixed(1)}% · MRR ${s.mrr.toFixed(3)} · p50 ${s.p50} ms\n`,
+    );
+    await save(report);
   }
 
   const pct = (v: number) => `${(v * 100).toFixed(1)}%`.padStart(7);
@@ -136,13 +158,6 @@ async function main() {
     for (const miss of misses) console.log(`  ✗ ${miss.question}`);
   }
 
-  await mkdir(path.join(process.cwd(), "eval"), { recursive: true });
-  const out = path.join(
-    process.cwd(),
-    "eval",
-    `results-${new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)}.json`,
-  );
-  await writeFile(out, JSON.stringify({ file, k, modes, report }, null, 2), "utf8");
   console.log(`\nĐã lưu: ${path.relative(process.cwd(), out)}`);
   process.exit(0);
 }

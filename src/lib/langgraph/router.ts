@@ -17,8 +17,10 @@ import {
 } from "@/lib/rag/retrieve";
 import { rewriteFollowUp } from "@/lib/rag/rewrite";
 import { listConflictsForChunks } from "@/lib/quality";
+import { globalSearch, hasCommunities, localGraphContext } from "@/lib/graph/global-search";
 
-export type RagRoute = "vector" | "graph" | "hybrid";
+/** "global" = GraphRAG map-reduce over community reports (corpus-wide questions). */
+export type RagRoute = "vector" | "graph" | "hybrid" | "global";
 /**
  * "auto" picks a route per question. The others force a configuration for
  * evaluation; "vector-only" is the baseline: embedding search alone, no
@@ -27,7 +29,7 @@ export type RagRoute = "vector" | "graph" | "hybrid";
 export type RetrievalMode = "auto" | "vector-only" | RagRoute;
 
 /** Weight of the graph ranking in fusion; the graph route trusts it more. */
-const GRAPH_WEIGHT: Record<RagRoute, number> = { vector: 0, hybrid: 1, graph: 2 };
+const GRAPH_WEIGHT: Record<RagRoute, number> = { vector: 0, hybrid: 1, graph: 2, global: 1 };
 
 const RRF_K = 60;
 const CANDIDATES = 24;
@@ -41,19 +43,25 @@ const RagState = Annotation.Root({
   mode: Annotation<RetrievalMode>(),
   candidates: Annotation<RetrievedChunk[]>(),
   chunks: Annotation<(RetrievedChunk & { rerankScore?: number })[]>(),
+  /** Knowledge-graph context for the prompt (global points or local entities/relations). */
+  graphContext: Annotation<string>(),
 });
 
 // Relational / multi-document questions: the knowledge graph links entities across documents.
 const RELATIONAL =
   /liên quan|quan hệ|so sánh|khác (nhau|gì)|giống (nhau|gì)|mâu thuẫn|trùng lặp|phụ thuộc|ảnh hưởng|chịu trách nhiệm|phụ trách|thuộc (về|phòng)|giữa .+ (và|với) |những (ai|bộ phận|phòng ban|hệ thống|quy trình) nào|liệt kê|tổng hợp|các bên/;
+// Corpus-wide / sensemaking questions: answered from community reports (global search).
+const GLOBAL =
+  /tổng quan|khái quát|bức tranh (chung|tổng thể)|nhìn chung|điểm chung|xu hướng|chủ đề chính|(những|các) (chủ đề|vấn đề|nội dung|lĩnh vực) (chính|nào|quan trọng)|toàn bộ (tài liệu|quy định|chính sách|công ty|hệ thống)|tất cả (các )?(tài liệu|quy định|chính sách)|tổng hợp (các|những|toàn bộ|tất cả)|so sánh (giữa )?(các|những) (đơn vị|chi nhánh|công ty|phòng ban|tài liệu|quy định|chính sách)|giữa các (đơn vị|chi nhánh|công ty|phòng ban)|khác nhau (thế nào|ra sao) giữa các/;
 // Single-fact lookups: one passage usually holds the answer.
 const FACTUAL =
   /là gì|là ai|định nghĩa|bao nhiêu|mấy|khi nào|ngày nào|thời hạn|ở đâu|mức (phạt|lương|phí)|có được .+ không|tóm tắt|(^|\s)gì(\s|\?|$)|(mức|loại|cấp|bước) nào|tên là|ai (là|làm)/;
 
 /** Rule-based routing on question shape (cheap, deterministic, explainable). */
-export function classifyRoute(question: string): RagRoute {
+export function classifyRoute(question: string, globalAvailable = false): RagRoute {
   if (!hasNeo4j()) return "vector";
   const q = question.normalize("NFC").toLowerCase();
+  if (globalAvailable && GLOBAL.test(q)) return "global";
   const relational = RELATIONAL.test(q);
   const factual = FACTUAL.test(q);
   if (relational && !factual) return "graph";
@@ -68,7 +76,7 @@ async function rewriteNode(state: typeof RagState.State) {
       : state.question;
   const route: RagRoute =
     state.mode === "auto"
-      ? classifyRoute(searchQuery)
+      ? classifyRoute(searchQuery, await hasCommunities())
       : state.mode === "vector-only"
         ? "vector"
         : state.mode;
@@ -167,10 +175,16 @@ async function conflictNode(state: typeof RagState.State) {
 
   for (const f of flags) {
     const topic = f.subject && f.attribute ? ` về ${f.subject} · ${f.attribute}` : "";
-    const note =
+    let note =
       f.leftSourceId === f.rightSourceId
         ? `Mâu thuẫn trong tài liệu${topic}: "${f.leftText}" ⟷ "${f.rightText}"`
         : `Mâu thuẫn${topic}: "${f.leftText}" (${f.leftTitle}) ⟷ "${f.rightText}" (${f.rightTitle})`;
+    // A reviewer settled it: say which value holds instead of asking the reader to check.
+    const correct = f.review?.correctSourceId;
+    if (f.status === "resolved" && correct && f.leftSourceId !== f.rightSourceId) {
+      const left = correct === f.leftSourceId;
+      note += `. Đã được người quản lý xác nhận: giá trị đúng là "${left ? f.leftText : f.rightText}" (${left ? f.leftTitle : f.rightTitle})${f.review?.note ? ` — ${f.review.note}` : ""}`;
+    }
     for (const id of new Set([f.leftChunkId, f.rightChunkId])) {
       const chunk = id ? byId.get(id) : undefined;
       if (chunk && !chunk.conflictNotes?.includes(note)) {
@@ -181,16 +195,40 @@ async function conflictNode(state: typeof RagState.State) {
   return { chunks };
 }
 
+/** GraphRAG global search; with no usable community report, fall back to local search. */
+async function globalNode(state: typeof RagState.State) {
+  const result = await globalSearch(state.searchQuery, state.allowedSourceIds).catch((error: unknown) => {
+    console.warn("Global search failed:", error instanceof Error ? error.message.split("\n")[0] : error);
+    return null;
+  });
+  if (!result) return { route: "hybrid" as RagRoute };
+  return { chunks: result.chunks, graphContext: result.graphContext };
+}
+
+/** GraphRAG local context: entities, relations and communities around the chosen chunks. */
+async function graphContextNode(state: typeof RagState.State) {
+  if (state.mode === "vector-only" || state.route === "vector" || !hasNeo4j()) return {};
+  const graphContext = await localGraphContext(
+    state.chunks.map((c) => c.chunkId),
+    state.allowedSourceIds,
+  );
+  return { graphContext };
+}
+
 const retrievalGraph = new StateGraph(RagState)
   .addNode("rewrite", rewriteNode)
+  .addNode("global", globalNode)
   .addNode("retrieve", retrieveNode)
   .addNode("rerank", rerankNode)
   .addNode("conflicts", conflictNode)
+  .addNode("enrich", graphContextNode)
   .addEdge(START, "rewrite")
-  .addEdge("rewrite", "retrieve")
+  .addConditionalEdges("rewrite", (s) => (s.route === "global" ? "global" : "retrieve"), ["global", "retrieve"])
+  .addConditionalEdges("global", (s) => (s.route === "global" ? END : "retrieve"), [END, "retrieve"])
   .addEdge("retrieve", "rerank")
   .addEdge("rerank", "conflicts")
-  .addEdge("conflicts", END)
+  .addEdge("conflicts", "enrich")
+  .addEdge("enrich", END)
   .compile();
 
 export type RagContext = {
@@ -198,9 +236,10 @@ export type RagContext = {
   route: RagRoute;
   chunks: RetrievedChunk[];
   trace: RetrievalTrace;
+  graphContext?: string;
 };
 
-/** Rewrite → retrieve → rerank. Generation is separate so it can be streamed. */
+/** Rewrite → (global | retrieve → rerank → conflicts → graph context). Generation is separate so it can be streamed. */
 export async function retrieveContext(input: {
   question: string;
   history?: HistoryTurn[];
@@ -216,11 +255,13 @@ export async function retrieveContext(input: {
     mode: input.mode ?? "auto",
     candidates: [],
     chunks: [],
+    graphContext: "",
   });
   return {
     searchQuery: result.searchQuery,
     route: result.route,
     chunks: result.chunks,
+    graphContext: result.graphContext || undefined,
     trace: {
       searchQuery: result.searchQuery,
       route: result.route,
@@ -259,7 +300,7 @@ export async function runRag(input: {
 }) {
   const context = await retrieveContext(input);
   const { answer, citations } = hasGemini()
-    ? await generateAnswer(input.question, context.chunks, input.history)
+    ? await generateAnswer(input.question, context.chunks, input.history, context.graphContext)
     : offlineAnswer(context.chunks);
   return { answer, citations, route: context.route, trace: context.trace };
 }

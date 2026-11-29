@@ -47,3 +47,7 @@ next-env.d.ts
 # generated evaluation output
 /eval/results-*.json
 /eval/pipeline-*.csv
+/eval/ingest-*.json
+/eval/bench-corpus/
+/eval/answers-*.json
+/eval/graphrag-*.json

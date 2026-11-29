@@ -7,7 +7,7 @@ import {
   canModifySource,
   listAccessibleSourceIds,
 } from "@/lib/auth/permissions";
-import { listConflicts, listDuplicatePairs } from "@/lib/quality";
+import { listConflicts, listDuplicatePairs, openReports } from "@/lib/quality";
 import { db } from "@/lib/db";
 import { documentChunks, processingLogs, sources } from "@/lib/db/schema";
 import { deleteGraphBySourceId } from "@/lib/graph/queries";
@@ -52,14 +52,24 @@ export async function GET(
     listDuplicatePairs([id]),
   ]);
   const visible = (left: string, right: string) => accessible.has(left) && accessible.has(right);
+  const shownConflicts = conflicts.filter((c) => visible(c.leftSourceId, c.rightSourceId));
+  const shownDuplicates = duplicates.filter((d) => visible(d.leftSourceId, d.rightSourceId));
+  // Which warnings this user already reported as wrong (open reports).
+  const reports = await openReports([...shownConflicts, ...shownDuplicates].map((i) => i.key));
+  const myReports = [...reports.entries()]
+    .filter(([, list]) => list.some((r) => r.reporterId === session.user.id))
+    .map(([key]) => key);
 
   return NextResponse.json(
     {
       source,
       chunks,
       logs,
-      conflicts: conflicts.filter((c) => visible(c.leftSourceId, c.rightSourceId)),
-      duplicates: duplicates.filter((d) => visible(d.leftSourceId, d.rightSourceId)),
+      conflicts: shownConflicts,
+      duplicates: shownDuplicates,
+      myReports,
+      // Admins and managers decide in Quản trị › Chất lượng dữ liệu; others report.
+      canReview: session.user.role === "admin" || session.user.role === "manager",
       canEdit: await canModifySource(session.user, id),
     },
     { headers: { "Cache-Control": "private, no-store, max-age=0" } },

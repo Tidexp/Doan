@@ -1,9 +1,10 @@
 import { NextResponse } from "next/server";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, inArray } from "drizzle-orm";
 import { auth } from "@/auth";
 import { listAccessibleSourceIds } from "@/lib/auth/permissions";
 import { db } from "@/lib/db";
 import { sources } from "@/lib/db/schema";
+import { SEARCHABLE_STATUSES } from "@/lib/rag/retrieve";
 
 export async function GET() {
   const session = await auth();
@@ -21,7 +22,7 @@ export async function GET() {
     .from(sources)
     .where(
       and(
-        eq(sources.status, "completed"),
+        inArray(sources.status, [...SEARCHABLE_STATUSES]),
         inArray(sources.id, accessibleSourceIds),
       ),
     )

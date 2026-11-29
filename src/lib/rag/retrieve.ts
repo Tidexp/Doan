@@ -26,7 +26,18 @@ export type RetrievedChunk = {
 };
 
 const RRF_K = 60;
-const EMBEDDING_DIMS = 3072;
+export const EMBEDDING_DIMS = 3072;
+
+/**
+ * A document can be searched once its chunks have embeddings; graph extraction,
+ * conflict and duplicate checks finish in the background. Under a tight LLM
+ * quota those later steps can take minutes, so waiting for "completed" left
+ * fresh uploads invisible for that long.
+ */
+export const SEARCHABLE_STATUSES = ["vector_ready", "graph_ready", "completed"] as const;
+
+/** Vector searches that failed in this process (e.g. embedding quota exhausted). */
+export const retrievalHealth = { vectorFailures: 0, lastError: "" };
 
 const chunkColumns = {
   chunkId: documentChunks.id,
@@ -73,7 +84,7 @@ export function halfvecDistance(embedding: number[]) {
 }
 
 const searchableSource = (allowedSourceIds: string[]) =>
-  and(inArray(documentChunks.sourceId, allowedSourceIds), eq(sources.status, "completed"));
+  and(inArray(documentChunks.sourceId, allowedSourceIds), inArray(sources.status, [...SEARCHABLE_STATUSES]));
 
 async function vectorSearch(query: string, allowedSourceIds: string[], limit: number) {
   const embedding = await embedQuery(query);
@@ -178,8 +189,12 @@ export async function hybridSearch(
 
   const [vectorHits, lexicalHits] = await Promise.all([
     hasGemini()
-      ? vectorSearch(query, allowedSourceIds, pool).catch((error) => {
-          console.error("Vector search failed:", error);
+      ? vectorSearch(query, allowedSourceIds, pool).catch((error: unknown) => {
+          // Keyword (and graph) results still answer; callers such as the
+          // evaluation script read this to tell a degraded run from a real one.
+          retrievalHealth.vectorFailures += 1;
+          retrievalHealth.lastError = (error instanceof Error ? error.message : String(error)).split("\n")[0];
+          console.error("Vector search failed:", retrievalHealth.lastError);
           return [] as RetrievedChunk[];
         })
       : Promise.resolve([] as RetrievedChunk[]),
@@ -221,6 +236,6 @@ export async function getChunksByIds(ids: string[]): Promise<RetrievedChunk[]> {
     .select(chunkColumns)
     .from(documentChunks)
     .innerJoin(sources, eq(sources.id, documentChunks.sourceId))
-    .where(and(inArray(documentChunks.id, ids), eq(sources.status, "completed")));
+    .where(and(inArray(documentChunks.id, ids), inArray(sources.status, [...SEARCHABLE_STATUSES])));
   return rows.map((row) => toRetrieved(row, { score: 0 }));
 }

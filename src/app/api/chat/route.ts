@@ -15,6 +15,7 @@ import {
   type Citation,
   type HistoryTurn,
 } from "@/lib/rag/generate";
+import { SEARCHABLE_STATUSES } from "@/lib/rag/retrieve";
 
 const HISTORY_MESSAGES = 6;
 
@@ -105,7 +106,7 @@ export async function POST(request: Request) {
       .from(sources)
       .where(
         and(
-          eq(sources.status, "completed"),
+          inArray(sources.status, [...SEARCHABLE_STATUSES]),
           inArray(sources.id, selectedSourceIds),
         ),
       );
@@ -213,7 +214,7 @@ export async function POST(request: Request) {
         send({ type: "meta", conversationId, route: context.route, searchQuery: context.searchQuery });
 
         if (hasGemini()) {
-          for await (const delta of streamAnswer(question, context.chunks, history, abort.signal)) {
+          for await (const delta of streamAnswer(question, context.chunks, history, abort.signal, context.graphContext)) {
             answer += delta;
             send({ type: "delta", text: delta });
           }
