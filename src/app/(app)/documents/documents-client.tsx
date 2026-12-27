@@ -14,6 +14,7 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
+import type { GraphState } from "@/lib/graph/document-state";
 import { DriveImportButton } from "./drive-import-button";
 
 type SourceRow = {
@@ -24,6 +25,7 @@ type SourceRow = {
   pageCount: number | null;
   chunkCount: number | null;
   errorMessage: string | null;
+  graphState: GraphState;
   createdAt: string;
   departmentName: string | null;
   uploaderId: string | null;
@@ -36,6 +38,7 @@ type UserSession = {
   id: string;
   role: "admin" | "manager" | "employee" | "guest";
   name: string;
+  departmentId: string | null;
 };
 
 const statusLabel: Record<string, string> = {
@@ -49,6 +52,12 @@ const statusLabel: Record<string, string> = {
 
 const PAGE_SIZE = 20;
 type StatusFilter = "all" | "active" | "completed" | "failed";
+
+const isActive = (source: SourceRow) =>
+  ["queued", "processing", "vector_ready", "graph_ready"].includes(source.status);
+/** Searchable, but its knowledge graph is missing or incomplete. */
+const hasGraphProblem = (source: SourceRow) => source.status === "completed" && source.graphState !== null;
+const needsAttention = (source: SourceRow) => source.status === "failed" || hasGraphProblem(source);
 
 function statusStyle(status: string) {
   if (status === "completed") {
@@ -94,9 +103,7 @@ export default function DocumentsPage({
       setSources(docs.sources ?? []);
       setDepartments(docs.departments ?? []);
       setCurrentUser(docs.user ?? null);
-      if (!departmentId && docs.departments?.[0]) {
-        setDepartmentId(docs.departments[0].id);
-      }
+      setDepartmentId((current) => current || docs.user?.departmentId || docs.departments?.[0]?.id || "");
       setLoadError("");
     } catch (error) {
       setLoadError(
@@ -111,10 +118,22 @@ export default function DocumentsPage({
 
   useEffect(() => {
     void load();
-    const timer = setInterval(() => void load(), 4000);
-    return () => clearInterval(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Follow documents while they are being processed. A page left open must not keep
+  // asking: the hosted database only stops using its free hours when nobody does.
+  const processing = sources.some(isActive);
+  useEffect(() => {
+    const refresh = () => {
+      if (!document.hidden) void load();
+    };
+    document.addEventListener("visibilitychange", refresh);
+    const timer = processing ? setInterval(refresh, 4000) : undefined;
+    return () => {
+      document.removeEventListener("visibilitychange", refresh);
+      clearInterval(timer);
+    };
+  }, [processing]);
 
   const counts = useMemo(() => {
     return sources.reduce<Record<string, number>>((acc, row) => {
@@ -133,10 +152,8 @@ export default function DocumentsPage({
         source.uploaderName?.toLowerCase().includes(q);
       const matchesStatus =
         statusFilter === "all" ||
-        (statusFilter === "active" &&
-          ["queued", "processing", "vector_ready", "graph_ready"].includes(
-            source.status,
-          )) ||
+        (statusFilter === "active" && isActive(source)) ||
+        (statusFilter === "failed" && needsAttention(source)) ||
         source.status === statusFilter;
       return matchesQuery && matchesStatus;
     });
@@ -261,6 +278,12 @@ export default function DocumentsPage({
     load();
   }
 
+  /** Returns how many could not be deleted (refused by the server, or no connection). */
+  async function deleteDocuments(ids: string[]) {
+    const results = await Promise.allSettled(ids.map((id) => fetch(`/api/documents/${id}`, { method: "DELETE" })));
+    return results.filter((r) => r.status === "rejected" || !r.value.ok).length;
+  }
+
   async function onDeleteAllErrors() {
     if (errorDocuments.length === 0) return;
 
@@ -271,13 +294,7 @@ export default function DocumentsPage({
     setBusy(true);
     setMessage("");
 
-    const results = await Promise.allSettled(
-      errorDocuments.map((doc) =>
-        fetch(`/api/documents/${doc.id}`, { method: "DELETE" })
-      )
-    );
-
-    const failed = results.filter((r) => r.status === "rejected").length;
+    const failed = await deleteDocuments(errorDocuments.map((doc) => doc.id));
     setBusy(false);
 
     if (failed > 0) {
@@ -299,13 +316,7 @@ export default function DocumentsPage({
     setBusy(true);
     setMessage("");
 
-    const results = await Promise.allSettled(
-      [...selectedIds].map((id) =>
-        fetch(`/api/documents/${id}`, { method: "DELETE" })
-      )
-    );
-
-    const failed = results.filter((r) => r.status === "rejected").length;
+    const failed = await deleteDocuments([...selectedIds]);
     setBusy(false);
     setSelectedIds(new Set());
 
@@ -318,17 +329,14 @@ export default function DocumentsPage({
     load();
   }
 
-  const activeDocuments = sources.filter((source) =>
-    ["queued", "processing", "vector_ready", "graph_ready"].includes(
-      source.status,
-    ),
-  ).length;
+  const activeDocuments = sources.filter(isActive).length;
+  const attentionDocuments = sources.filter(needsAttention).length;
 
   const filters: { id: StatusFilter; label: string; count: number }[] = [
     { id: "all", label: "Tất cả", count: sources.length },
     { id: "active", label: "Đang xử lý", count: activeDocuments },
     { id: "completed", label: "Hoàn tất", count: counts.completed ?? 0 },
-    { id: "failed", label: "Cần chú ý", count: counts.failed ?? 0 },
+    { id: "failed", label: "Cần chú ý", count: attentionDocuments },
   ];
 
   if (initialLoading) {
@@ -413,9 +421,9 @@ export default function DocumentsPage({
           },
           {
             label: "Cần chú ý",
-            value: counts.failed ?? 0,
+            value: attentionDocuments,
             icon: AlertCircle,
-            detail: "Tài liệu xử lý chưa thành công",
+            detail: "Xử lý lỗi hoặc đồ thị chưa đầy đủ",
             tone: "text-(--danger) bg-(--danger-light)",
           },
         ].map((stat) => {
@@ -500,7 +508,7 @@ export default function DocumentsPage({
                 onChange={(event) => setDepartmentId(event.target.value)}
               >
                 {departments.length === 0 ? (
-                  <option value="">Chưa có phòng ban</option>
+                  <option value="">Chỉ mình tôi và quản trị viên (chưa có phòng ban)</option>
                 ) : null}
                 {departments.map((department) => (
                   <option key={department.id} value={department.id}>
@@ -509,7 +517,7 @@ export default function DocumentsPage({
                 ))}
               </select>
               <button
-                disabled={busy || !departmentId}
+                disabled={busy}
                 className="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-(--accent) px-4 text-sm font-medium text-(--accent-fg) transition hover:bg-(--accent-hover) disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {busy ? (
@@ -540,7 +548,7 @@ export default function DocumentsPage({
                   apiKey={googleDriveConfig.apiKey}
                   appId={googleDriveConfig.appId}
                   departmentId={departmentId}
-                  disabled={busy || !departmentId}
+                  disabled={busy}
                   onMessage={setMessage}
                   onImported={load}
                 />
@@ -766,6 +774,15 @@ export default function DocumentsPage({
                             {statusLabel[source.status] ?? source.status}
                           </span>
                         </span>
+                        {hasGraphProblem(source) ? (
+                          <span
+                            className="mt-1 flex w-fit items-center gap-1.5 rounded-full bg-(--warning-light) px-2.5 py-1 text-xs font-medium text-(--warning) ring-1 ring-inset ring-(--warning)/15"
+                            title="Vẫn tìm kiếm và hỏi đáp được, nhưng đồ thị tri thức của tài liệu này chưa đầy đủ. Mở tài liệu để xử lý lại."
+                          >
+                            <AlertCircle size={13} />
+                            {source.graphState === "failed" ? "Đồ thị lỗi" : "Đồ thị thiếu"}
+                          </span>
+                        ) : null}
                         {source.errorMessage ? (
                           <p
                             className="mt-1 max-w-45 truncate text-xs text-(--danger)"

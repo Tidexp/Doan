@@ -183,7 +183,9 @@ migration chưa được áp dụng.
   vào ngữ cảnh + thẻ `<conflict>`; câu trả lời nêu cả hai giá trị kèm trích dẫn.
 - [x] **8.6 Đánh giá định lượng** (kết quả 6) — `npm run eval:rag -- --modes=vector-only,vector,graph,hybrid,auto`
   (hit@1/3/k, MRR, p50/p95, theo loại câu hỏi, lưu JSON); `npm run bench:pipeline` (thời gian
-  từng bước theo kích thước tài liệu, CSV); `npm run test:permissions` (không rò rỉ quyền).
+  từng bước theo kích thước tài liệu, CSV); `npm run test:permissions` (không rò rỉ quyền);
+  `npm run test:graph` (đồ thị không mất dữ liệu khi xoá, chạy lại, LLM hoặc Neo4j hỏng; cần
+  `docker compose -f docker-compose.test.yml up -d --wait` trước).
 
 Kết quả hiện tại (1 tài liệu thật, 15 câu hỏi — quá nhỏ để kết luận về graph):
 

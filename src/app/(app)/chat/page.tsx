@@ -62,7 +62,8 @@ type ChatItem = {
 };
 
 type StreamEvent =
-  | { type: "meta"; conversationId: string; route: string; searchQuery: string }
+  /** Sent twice: once the question is stored, and again (with the route) once the sources are found. */
+  | { type: "meta"; conversationId: string; route?: string; searchQuery?: string }
   | { type: "delta"; text: string }
   | {
       type: "done";
@@ -563,7 +564,6 @@ export default function ChatPage() {
           }
         }
       }
-      void refreshConversations();
     } catch (requestError) {
       if (!controller.signal.aborted) {
         setError(
@@ -580,8 +580,9 @@ export default function ChatPage() {
             ? [...prev.slice(0, -1), { ...last, streaming: false }]
             : prev.slice(0, -1);
         });
-        if (controller.signal.aborted) void refreshConversations();
       }
+      // Also after a failure: the question is stored, in a new conversation if it was the first.
+      void refreshConversations();
       streamAbort.current = null;
       setLoading(false);
     }
@@ -990,7 +991,18 @@ export default function ChatPage() {
                   </article>
                 ),
               )}
-
+              {!loading && items[items.length - 1].role === "user" && (
+                <div className="flex items-center justify-end gap-3 text-sm text-(--text-secondary)">
+                  Câu hỏi này chưa có câu trả lời.
+                  <button
+                    type="button"
+                    onClick={() => void retryLast()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-(--border) px-3 py-1.5 text-xs font-medium transition hover:border-(--accent) hover:text-(--accent)"
+                  >
+                    <RotateCcw size={13} /> Thử lại
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </main>

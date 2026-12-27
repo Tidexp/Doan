@@ -1,7 +1,7 @@
 /**
  * GraphRAG indexing (after Edge et al., "From Local to Global", Microsoft 2024):
  *
- *   1. clean-up        drop noise edges
+ *   1. clean-up        drop deleted documents and noise edges
  *   2. resolution      merge entities that are the same thing (accents/case,
  *                      then synonyms grouped by the LLM) – aliases keep new
  *                      documents pointing at the merged concept
@@ -13,16 +13,24 @@
  *   5. reports         one LLM report per community, deepest level first;
  *                      parents summarise their children. Unchanged communities
  *                      keep their report (content hash).
+ *   6. publish         the new index replaces the old one in one step, and only
+ *                      if the LLM wrote (nearly) all of it; what a failed run did
+ *                      write is kept as drafts for the next one
  *
  * Runs as a batch job (npm run graph:build, or the admin button); documents
  * processed later join the graph immediately and the communities at the next build.
  */
 import { createHash } from "node:crypto";
-import { inArray, notInArray, sql } from "drizzle-orm";
+import { asc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { documentChunks, graphCommunities, sources, type CommunityFinding } from "@/lib/db/schema";
-import { getNeo4j } from "@/lib/graph/client";
+import { writeLog } from "@/lib/db/logger";
+import { documentChunks, graphBuilds, graphCommunities, sources, type CommunityFinding } from "@/lib/db/schema";
+import { ensureGraphIndexes, graphTransaction, withGraph } from "@/lib/graph/client";
+import { GRAPH_STEP, type GraphOutcome } from "@/lib/graph/document-state";
+import { invalidateCommunityCache } from "@/lib/graph/global-search";
 import { leiden, modularity, type WeightedEdge } from "@/lib/graph/leiden";
+import { mergePairs } from "@/lib/graph/merge-groups";
+import { deleteGraphBySourceId, graphSourceIds, replaceSourceGraph } from "@/lib/graph/queries";
 import { extractModel, parseJsonObject } from "@/lib/llm/gemini";
 import { factKey } from "@/lib/rag/extract";
 
@@ -31,13 +39,19 @@ const MAX_LEVELS = 3;
 const STOP_DOC_SHARE = 0.5; // a concept in more than half the documents is boilerplate
 const COOCCUR_WEIGHT = 0.15;
 const RESOLVE_BATCH = 120;
+/** Rows of graph_communities at this level are drafts: written by a run that was not published. */
+const DRAFT_LEVEL = -1;
+/** So many failed reports in a row (each already retried) mean the LLM is out, not one odd answer. */
+const GIVE_UP_AFTER = 5;
+/** With more failed reports than this the index already in use is the better one. */
+const MAX_FAILED_SHARE = 0.2;
 
 type Log = (message: string) => void;
 
+const firstLine = (error: unknown) => (error instanceof Error ? error.message : String(error)).split("\n")[0];
+
 async function cypher<T = Record<string, unknown>>(query: string, params: Record<string, unknown> = {}) {
-  const neo = getNeo4j();
-  if (!neo) throw new Error("Neo4j is not configured");
-  const result = await neo.executeQuery(query, params);
+  const result = await withGraph((neo) => neo.executeQuery(query, params));
   return result.records.map((r) => {
     const o = r.toObject() as Record<string, unknown>;
     // neo4j Integers -> numbers
@@ -51,8 +65,45 @@ async function cypher<T = Record<string, unknown>>(query: string, params: Record
   });
 }
 
+/** Every change takes the write lock: documents are being processed while a build runs. */
+const write = (query: string, params: Record<string, unknown> = {}) => graphTransaction((tx) => tx.run(query, params));
+
 /* ------------------------------------------------------------------ */
-/* 1-2. Clean-up and entity resolution                                 */
+/* 1. Clean-up                                                         */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Drop what is left of documents deleted while Neo4j was unreachable. A build
+ * replaces every report, so a graph that is not (or no longer) the graph of
+ * this database is refused before anything changes.
+ */
+async function matchDocuments(log: Log, prune: boolean) {
+  // Graph first: a document uploaded meanwhile must not look like a deleted one.
+  const inGraph = await graphSourceIds();
+  const docs = await db.select({ id: sources.id, status: sources.status }).from(sources);
+
+  const known = new Set(docs.map((d) => d.id));
+  const deleted = inGraph.filter((id) => !known.has(id));
+  if (deleted.length > inGraph.length / 2 && !prune) {
+    throw new Error(
+      `${deleted.length}/${inGraph.length} tài liệu trong đồ thị không có trong cơ sở dữ liệu. POSTGRES_URL và NEO4J_URI có thể đang trỏ tới hai hệ thống khác nhau, nên chưa thay đổi gì. Nếu các tài liệu này đúng là đã bị xoá, hãy chạy: npm run graph:build -- --prune`,
+    );
+  }
+  for (const id of deleted) await deleteGraphBySourceId(id);
+  if (deleted.length) log(`  đã gỡ dữ liệu còn sót của ${deleted.length} tài liệu đã xoá`);
+
+  const present = new Set(inGraph);
+  const completed = docs.filter((d) => d.status === "completed");
+  const absent = completed.filter((d) => !present.has(d.id)).length;
+  if (absent > completed.length / 2) {
+    throw new Error(
+      `Đồ thị mới có ${completed.length - absent}/${completed.length} tài liệu. Dựng lại lúc này sẽ thay các báo cáo hiện có bằng bản thiếu, nên chưa thay đổi gì. Hãy trích xuất lại trước: npm run graph:build -- --reextract`,
+    );
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 2. Entity resolution                                                */
 /* ------------------------------------------------------------------ */
 
 type ConceptRow = { key: string; label: string; mentions: number; docs: number; types: string[] };
@@ -64,10 +115,10 @@ async function loadConcepts() {
            count(DISTINCT e.sourceId) AS docs, collect(DISTINCT e.type)[0..3] AS types`);
 }
 
-/** Point every mention of `from` at `into`, keep `from` as an alias, delete it. */
+/** Point every mention of `from` at `into`, keep `from` as an alias, delete it (pairs from mergePairs). */
 async function mergeConcepts(pairs: Array<{ from: string; into: string }>) {
   if (!pairs.length) return;
-  await cypher(
+  await write(
     `
     UNWIND $pairs AS p
     MATCH (src:Concept {key: p.from}), (dst:Concept {key: p.into})
@@ -99,7 +150,7 @@ function foldedGroups(concepts: ConceptRow[]) {
     if (!k) continue;
     groups.set(k, [...(groups.get(k) ?? []), c]);
   }
-  return [...groups.values()].filter((g) => g.length > 1);
+  return [...groups.values()].filter((g) => g.length > 1).map((g) => g.map((c) => c.key));
 }
 
 /** Ask the LLM which labels name the same real-world entity (conservative). */
@@ -124,7 +175,7 @@ ${listing}`;
         if (new Set(labels).size > 1) groups.push([...new Set(labels)]);
       }
     } catch (error) {
-      log(`  ! LLM resolution batch failed: ${error instanceof Error ? error.message.split("\n")[0] : error}`);
+      log(`  ! LLM resolution batch failed: ${firstLine(error)}`);
     }
   }
   return groups;
@@ -133,33 +184,25 @@ ${listing}`;
 async function resolveEntities(log: Log, useLlm: boolean) {
   let concepts = await loadConcepts();
   const before = concepts.length;
-  const byKey = new Map(concepts.map((c) => [c.key, c]));
-  const pick = (keys: string[]) =>
-    keys.map((k) => byKey.get(k)!).filter(Boolean).sort((a, b) => b.mentions - a.mentions || a.key.localeCompare(b.key));
+  const merge = async (groups: string[][]) => {
+    const mentions = new Map(concepts.map((c) => [c.key, c.mentions]));
+    const pairs = mergePairs(groups, (key) => mentions.get(key) ?? 0);
+    await mergeConcepts(pairs);
+    return pairs.length;
+  };
 
-  const folded = foldedGroups(concepts).map((g) => g.map((c) => c.key));
-  const foldPairs = folded.flatMap((g) => {
-    const [keep, ...rest] = pick(g);
-    return rest.map((c) => ({ from: c.key, into: keep.key }));
-  });
-  await mergeConcepts(foldPairs);
-  log(`  accent/case variants merged: ${foldPairs.length}`);
+  const foldMerged = await merge(foldedGroups(concepts));
+  log(`  accent/case variants merged: ${foldMerged}`);
 
-  let llmPairs: Array<{ from: string; into: string }> = [];
+  let llmMerged = 0;
   if (useLlm) {
     concepts = await loadConcepts();
-    byKey.clear();
-    concepts.forEach((c) => byKey.set(c.key, c));
     const groups = await llmSynonymGroups(concepts, log);
-    llmPairs = groups.flatMap((g) => {
-      const [keep, ...rest] = pick(g);
-      return keep ? rest.map((c) => ({ from: c.key, into: keep.key })) : [];
-    });
-    await mergeConcepts(llmPairs);
-    log(`  synonyms merged by the LLM: ${llmPairs.length} (${groups.length} groups)`);
+    llmMerged = await merge(groups);
+    log(`  synonyms merged by the LLM: ${llmMerged} (${groups.length} groups)`);
   }
   const after = (await loadConcepts()).length;
-  return { before, after, foldMerged: foldPairs.length, llmMerged: llmPairs.length };
+  return { before, after, foldMerged, llmMerged };
 }
 
 /* ------------------------------------------------------------------ */
@@ -307,12 +350,27 @@ function hash(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 24);
 }
 
+/**
+ * The passages behind each concept, with a fingerprint of their text. A report
+ * rests on them: when one is added, edited or deleted it is out of date, even
+ * if the community still has the same members.
+ */
+async function passagesByConcept() {
+  const mentions = await cypher<{ key: string; chunkIds: string[] }>(
+    `MATCH (c:Concept)<-[:INSTANCE_OF]-(e:Entity) RETURN c.key AS key, collect(DISTINCT e.chunkId) AS chunkIds`,
+  );
+  const texts = await db
+    .select({ id: documentChunks.id, text: sql<string>`md5(${documentChunks.content})` })
+    .from(documentChunks);
+  const text = new Map(texts.map((row) => [row.id, row.text]));
+  return new Map(mentions.map((m) => [m.key, m.chunkIds.map((id) => `${id}:${text.get(id) ?? ""}`)]));
+}
+
 async function writeReport(
   community: Community,
   keys: string[],
-  childReports: Array<{ id: string; title: string; summary: string; findings: CommunityFinding[] }>,
-  log: Log,
-): Promise<Report | null> {
+  childReports: Array<{ title: string; summary: string; findings: CommunityFinding[] }>,
+): Promise<Report> {
   const members = (await memberDetails(keys)).sort((a, b) => b.mentions - a.mentions);
   const relations = await communityRelations(keys);
   const sourceIds = [...new Set(members.flatMap((m) => m.sourceIds))];
@@ -378,56 +436,53 @@ Trả về JSON:
 }
 Yêu cầu: 3-7 findings, mỗi finding phải dẫn ít nhất một tài liệu và CHỈ những tài liệu thật sự cần cho finding đó (ưu tiên một finding cho mỗi tài liệu hoặc mỗi nhóm nhỏ cùng đơn vị, vì người đọc chỉ thấy finding khi được phép đọc mọi tài liệu nó dẫn); nêu rõ khi các tài liệu khác nhau quy định khác nhau; tiếng Việt; không bịa.`;
 
-  try {
-    const result = await extractModel(180_000, "background").generateContent(prompt);
-    const parsed = parseJsonObject<{
-      title?: string;
-      summary?: string;
-      rating?: number | string;
-      rating_explanation?: string;
-      findings?: Array<{ summary?: string; explanation?: string; documents?: string[] }>;
-      entities?: Array<{ name?: string; description?: string }>;
-    }>(result.response.text());
-    const byLabel = new Map([...label.entries()].map(([id, l]) => [l, id]));
-    const firstChunk = new Map<string, string>();
-    for (const m of members) {
-      for (const c of m.chunkIds) {
-        const row = chunkRows.find((r) => r.id === c);
-        if (row && !firstChunk.has(row.sourceId)) firstChunk.set(row.sourceId, c);
-      }
+  const result = await extractModel(180_000, "background").generateContent(prompt);
+  const parsed = parseJsonObject<{
+    title?: string;
+    summary?: string;
+    rating?: number | string;
+    rating_explanation?: string;
+    findings?: Array<{ summary?: string; explanation?: string; documents?: string[] }>;
+    entities?: Array<{ name?: string; description?: string }>;
+  }>(result.response.text());
+  const byLabel = new Map([...label.entries()].map(([id, l]) => [l, id]));
+  const firstChunk = new Map<string, string>();
+  for (const m of members) {
+    for (const c of m.chunkIds) {
+      const row = chunkRows.find((r) => r.id === c);
+      if (row && !firstChunk.has(row.sourceId)) firstChunk.set(row.sourceId, c);
     }
-    // Representative chunk per document: the first chunk of a member mention there.
-    const chunkFor = async (sourceId: string) => {
-      if (firstChunk.has(sourceId)) return firstChunk.get(sourceId)!;
-      const [row] = await cypher<{ chunkId: string }>(
-        `MATCH (c:Concept)<-[:INSTANCE_OF]-(e:Entity {sourceId: $sourceId}) WHERE c.key IN $keys RETURN e.chunkId AS chunkId LIMIT 1`,
-        { sourceId, keys },
-      );
-      if (row?.chunkId) firstChunk.set(sourceId, row.chunkId);
-      return row?.chunkId ?? "";
-    };
-    const findings: CommunityFinding[] = [];
-    for (const f of parsed.findings ?? []) {
-      if (!f.summary) continue;
-      const ids = [...new Set((f.documents ?? []).map((d) => byLabel.get(String(d).trim())).filter((x): x is string => Boolean(x)))];
-      const chunkIds = (await Promise.all(ids.map(chunkFor))).filter(Boolean);
-      findings.push({ summary: f.summary.trim(), explanation: (f.explanation ?? "").trim(), sourceIds: ids, chunkIds });
-    }
-    const keyByLabel = new Map(members.map((m) => [m.label.toLowerCase(), m.key]));
-    return {
-      title: (parsed.title ?? "").trim() || members[0]?.label || community.id,
-      summary: (parsed.summary ?? "").trim(),
-      rating: Math.max(0, Math.min(10, Number(parsed.rating) || 0)),
-      ratingExplanation: (parsed.rating_explanation ?? "").trim(),
-      findings,
-      entityDescriptions: (parsed.entities ?? [])
-        .map((e) => ({ key: keyByLabel.get((e.name ?? "").trim().toLowerCase()) ?? "", description: (e.description ?? "").trim() }))
-        .filter((e) => e.key && e.description),
-    };
-  } catch (error) {
-    log(`  ! report ${community.id} failed: ${error instanceof Error ? error.message.split("\n")[0] : error}`);
-    return null;
   }
+  // Representative chunk per document: the first chunk of a member mention there.
+  const chunkFor = async (sourceId: string) => {
+    if (firstChunk.has(sourceId)) return firstChunk.get(sourceId)!;
+    const [row] = await cypher<{ chunkId: string }>(
+      `MATCH (c:Concept)<-[:INSTANCE_OF]-(e:Entity {sourceId: $sourceId}) WHERE c.key IN $keys RETURN e.chunkId AS chunkId LIMIT 1`,
+      { sourceId, keys },
+    );
+    if (row?.chunkId) firstChunk.set(sourceId, row.chunkId);
+    return row?.chunkId ?? "";
+  };
+  const findings: CommunityFinding[] = [];
+  for (const f of parsed.findings ?? []) {
+    if (!f.summary) continue;
+    const ids = [...new Set((f.documents ?? []).map((d) => byLabel.get(String(d).trim())).filter((x): x is string => Boolean(x)))];
+    // One passage per document, in the same order ("" = none): the pages pair them up by position.
+    const chunkIds = await Promise.all(ids.map(chunkFor));
+    findings.push({ summary: f.summary.trim(), explanation: (f.explanation ?? "").trim(), sourceIds: ids, chunkIds });
+  }
+  if (!findings.length && !parsed.summary?.trim()) throw new Error("LLM trả về báo cáo rỗng");
+  const keyByLabel = new Map(members.map((m) => [m.label.toLowerCase(), m.key]));
+  return {
+    title: (parsed.title ?? "").trim() || members[0]?.label || community.id,
+    summary: (parsed.summary ?? "").trim(),
+    rating: Math.max(0, Math.min(10, Number(parsed.rating) || 0)),
+    ratingExplanation: (parsed.rating_explanation ?? "").trim(),
+    findings,
+    entityDescriptions: (parsed.entities ?? [])
+      .map((e) => ({ key: keyByLabel.get((e.name ?? "").trim().toLowerCase()) ?? "", description: (e.description ?? "").trim() }))
+      .filter((e) => e.key && e.description),
+  };
 }
 
 /* ------------------------------------------------------------------ */
@@ -442,20 +497,50 @@ export type BuildStats = {
   ms: number;
 };
 
-export async function buildGraphIndex(options: { resolveWithLlm?: boolean; log?: Log } = {}): Promise<BuildStats> {
+type ReportRow = typeof graphCommunities.$inferInsert;
+
+/** Replace the published index in one step: readers see the old one or the new one, never a mix or nothing. */
+async function publish(rows: ReportRow[]) {
+  await db.transaction(async (tx) => {
+    await tx.delete(graphCommunities);
+    if (rows.length) await tx.insert(graphCommunities).values(rows);
+    // Neo4j holds the structure (for traversal and drawing). If this fails, Postgres rolls back too.
+    await graphTransaction(async (graph) => {
+      await graph.run(`MATCH (c:Community) DETACH DELETE c`);
+      await graph.run(
+        `
+        UNWIND $rows AS row
+        CREATE (c:Community {id: row.id, level: row.level, title: row.title, rating: row.rating, size: row.size})
+        WITH c, row
+        UNWIND row.keys AS key
+        MATCH (k:Concept {key: key})
+        MERGE (k)-[:IN_COMMUNITY {level: row.level}]->(c)`,
+        { rows: rows.map((r) => ({ id: r.id, level: r.level, title: r.title, rating: r.rating, size: r.size, keys: r.conceptKeys })) },
+      );
+      await graph.run(
+        `UNWIND $rows AS row MATCH (child:Community {id: row.id}), (parent:Community {id: row.parentId}) MERGE (child)-[:CHILD_OF]->(parent)`,
+        { rows: rows.filter((r) => r.parentId).map((r) => ({ id: r.id, parentId: r.parentId })) },
+      );
+    });
+  });
+}
+
+export async function buildGraphIndex(
+  options: { resolveWithLlm?: boolean; prune?: boolean; log?: Log } = {},
+): Promise<BuildStats> {
   const log = options.log ?? ((m: string) => console.log(m));
   const started = Date.now();
 
-  log("1. Dọn cạnh nhiễu");
-  await cypher(`MATCH ()-[r:DUPLICATE_OF]->() DELETE r`);
+  log("1. Dọn dữ liệu cũ và cạnh nhiễu");
+  await matchDocuments(log, options.prune ?? false);
+  await write(`MATCH ()-[r:DUPLICATE_OF]->() DELETE r`);
 
   log("2. Gộp thực thể");
   const concepts = await resolveEntities(log, options.resolveWithLlm ?? true);
 
   log("3. Đồ thị khái niệm");
   const { nodes, edges, semanticEdges } = await buildConceptGraph(log);
-  await cypher(`MATCH (c:Concept) SET c.stop = false`);
-  await cypher(`UNWIND $keys AS k MATCH (c:Concept {key: k}) SET c.stop = true`, { keys: nodes.filter((n) => n.stop).map((n) => n.key) });
+  await write(`MATCH (c:Concept) SET c.stop = c.key IN $keys`, { keys: nodes.filter((n) => n.stop).map((n) => n.key) });
 
   log("4. Leiden phân cấp");
   const communities = hierarchicalLeiden(nodes.length, edges, log);
@@ -469,93 +554,88 @@ export async function buildGraphIndex(options: { resolveWithLlm?: boolean; log?:
   const q = modularity(nodes.length, edges, assigned);
 
   log("5. Báo cáo cộng đồng");
-  const existing = new Map(
-    (await db.select().from(graphCommunities)).map((row) => [row.contentHash, row]),
-  );
-  const reports = new Map<string, { title: string; summary: string; findings: CommunityFinding[]; rating: number }>();
+  const stored = await db.select().from(graphCommunities);
+  const inUse = stored.filter((row) => row.level !== DRAFT_LEVEL);
+  const byHash = new Map(stored.map((row) => [row.contentHash, row]));
+  const byMembers = new Map(inUse.map((row) => [row.conceptKeys.join("\n"), row]));
+  const passages = await passagesByConcept();
+  const reports = new Map<string, ReportRow>();
   let written = 0;
   let reused = 0;
   let failed = 0;
-  const rows: Array<typeof graphCommunities.$inferInsert> = [];
-  const deepestFirst = [...communities].sort((a, b) => b.level - a.level);
-  const descriptions: Array<{ key: string; description: string }> = [];
-  for (const community of deepestFirst) {
-    const keys = community.members.map((v) => nodes[v].key).sort();
-    const children = communities.filter((c) => c.parentId === community.id);
-    const childReports = children
-      .map((c) => ({ id: c.id, ...(reports.get(c.id) ?? { title: "", summary: "", findings: [], rating: 0 }) }))
-      .filter((c) => c.title);
-    const contentHash = hash({ keys, children: childReports.map((c) => c.title), level: community.level });
-    const old = existing.get(contentHash);
-    let report: Report | null = null;
-    if (old) {
-      reused += 1;
-      report = {
-        title: old.title,
-        summary: old.summary,
-        rating: old.rating,
-        ratingExplanation: old.ratingExplanation ?? "",
-        findings: old.findings,
-        entityDescriptions: [],
-      };
-    } else {
-      report = await writeReport(community, keys, childReports, log);
-      if (report) {
-        written += 1;
-        log(`  ✓ ${community.id} (L${community.level}, ${keys.length} khái niệm): ${report.title}`);
-        descriptions.push(...report.entityDescriptions);
-      } else failed += 1;
-    }
-    if (!report) continue;
-    reports.set(community.id, { title: report.title, summary: report.summary, findings: report.findings, rating: report.rating });
-    const sourceIds = [...new Set(report.findings.flatMap((f) => f.sourceIds))];
-    rows.push({
-      id: community.id,
+  let failuresInARow = 0;
+  let reason = "";
+  for (const community of [...communities].sort((a, b) => b.level - a.level)) {
+    const members = community.members.map((v) => nodes[v]).sort((a, b) => b.mentions - a.mentions);
+    const keys = members.map((n) => n.key).sort();
+    const childReports = communities
+      .filter((c) => c.parentId === community.id)
+      .map((c) => reports.get(c.id)!)
+      .filter((c) => c.findings.length);
+    const place = { id: community.id, level: community.level, parentId: community.parentId };
+    const about = { conceptKeys: keys, size: keys.length, builtAt: new Date() };
+    const contentHash = hash({
+      keys,
+      children: childReports.map((c) => c.title),
       level: community.level,
-      parentId: community.parentId,
-      title: report.title,
-      summary: report.summary,
-      rating: report.rating,
-      ratingExplanation: report.ratingExplanation,
-      findings: report.findings,
-      conceptKeys: keys,
-      sourceIds,
-      size: keys.length,
-      contentHash,
-      builtAt: new Date(),
+      passages: [...new Set(keys.flatMap((key) => passages.get(key) ?? []))].sort(),
+    });
+
+    const existing = byHash.get(contentHash);
+    if (existing) {
+      reused += 1;
+      reports.set(community.id, { ...existing, ...about, ...place });
+      continue;
+    }
+    if (failuresInARow < GIVE_UP_AFTER) {
+      try {
+        const { entityDescriptions, ...report } = await writeReport(community, keys, childReports);
+        const sourceIds = [...new Set(report.findings.flatMap((f) => f.sourceIds))];
+        const row = { ...report, ...about, ...place, sourceIds, contentHash };
+        // Saved at once: a run that is stopped, or out of quota, goes on from here next time.
+        await db
+          .insert(graphCommunities)
+          .values({ ...row, id: `draft:${contentHash}`, level: DRAFT_LEVEL, parentId: null })
+          .onConflictDoNothing();
+        await write(`UNWIND $rows AS row MATCH (c:Concept {key: row.key}) SET c.description = row.description`, { rows: entityDescriptions });
+        reports.set(community.id, row);
+        written += 1;
+        failuresInARow = 0;
+        log(`  ✓ ${community.id} (L${community.level}, ${keys.length} khái niệm): ${report.title}`);
+        continue;
+      } catch (error) {
+        reason = firstLine(error);
+        failuresInARow += 1;
+        log(`  ! report ${community.id} failed: ${reason}`);
+        if (failuresInARow === GIVE_UP_AFTER) log(`  ! ${GIVE_UP_AFTER} báo cáo liên tiếp bị lỗi, không gọi LLM nữa`);
+      }
+    }
+    failed += 1;
+    // The community keeps its place in the tree, with its previous report if it had
+    // one. Neither carries the new hash, so the next build writes it.
+    const previous = byMembers.get(keys.join("\n"));
+    reports.set(community.id, {
+      ...(previous ?? {
+        title: `Chủ đề: ${members.slice(0, 3).map((m) => m.label).join(", ")}`,
+        summary: "",
+        rating: 0,
+        ratingExplanation: null,
+        findings: [],
+        sourceIds: [],
+        contentHash: "",
+      }),
+      ...about,
+      ...place,
     });
   }
 
-  // Persist: Postgres reports, Neo4j structure (for traversal and drawing).
-  if (rows.length) {
-    for (const row of rows) {
-      await db
-        .insert(graphCommunities)
-        .values(row)
-        .onConflictDoUpdate({ target: graphCommunities.id, set: row });
-    }
-    await db.delete(graphCommunities).where(notInArray(graphCommunities.id, rows.map((r) => r.id as string)));
-  } else {
-    await db.execute(sql`DELETE FROM graph_communities`);
+  if (failed && (written + reused === 0 || (inUse.length && failed > communities.length * MAX_FAILED_SHARE))) {
+    throw new Error(
+      `${failed}/${communities.length} báo cáo cộng đồng chưa viết được (${reason}). ${inUse.length ? "Bản đang dùng được giữ nguyên. " : ""}${written + reused ? "Phần đã viết được lưu lại, lần xây dựng sau sẽ viết tiếp." : ""}`.trim(),
+    );
   }
-  await cypher(`MATCH (c:Community) DETACH DELETE c`);
-  await cypher(
-    `
-    UNWIND $rows AS row
-    CREATE (c:Community {id: row.id, level: row.level, title: row.title, rating: row.rating, size: row.size})
-    WITH c, row
-    UNWIND row.keys AS key
-    MATCH (k:Concept {key: key})
-    MERGE (k)-[:IN_COMMUNITY {level: row.level}]->(c)`,
-    { rows: rows.map((r) => ({ id: r.id, level: r.level, title: r.title, rating: r.rating, size: r.size, keys: r.conceptKeys })) },
-  );
-  await cypher(
-    `UNWIND $rows AS row MATCH (child:Community {id: row.id}), (parent:Community {id: row.parentId}) MERGE (child)-[:CHILD_OF]->(parent)`,
-    { rows: rows.filter((r) => r.parentId).map((r) => ({ id: r.id, parentId: r.parentId })) },
-  );
-  if (descriptions.length) {
-    await cypher(`UNWIND $rows AS row MATCH (c:Concept {key: row.key}) SET c.description = row.description`, { rows: descriptions });
-  }
+  const rows = communities.map((c) => reports.get(c.id)!);
+  await publish(rows);
 
   const stats: BuildStats = {
     concepts,
@@ -570,13 +650,11 @@ export async function buildGraphIndex(options: { resolveWithLlm?: boolean; log?:
 
 /**
  * Re-run graph extraction on the stored chunks of every completed document
- * (no re-chunking, no new embeddings): used after the extraction prompt changes.
+ * (no re-chunking, no new embeddings): used after the extraction prompt changes,
+ * or to fill a new Neo4j database. Chunks the LLM fails on keep what the graph has.
  */
 export async function reextractGraph(log: Log = console.log, concurrency = 3) {
   const { extractMany } = await import("@/lib/rag/extract");
-  const { deleteGraphBySourceId, upsertGraphBatch } = await import("@/lib/graph/queries");
-  const { ensureGraphIndexes } = await import("@/lib/graph/client");
-  const { eq, asc } = await import("drizzle-orm");
   await ensureGraphIndexes();
   const docs = await db.select({ id: sources.id, title: sources.title }).from(sources).where(eq(sources.status, "completed"));
   let done = 0;
@@ -585,21 +663,25 @@ export async function reextractGraph(log: Log = console.log, concurrency = 3) {
   const queue = [...docs];
   const worker = async () => {
     for (let doc = queue.shift(); doc; doc = queue.shift()) {
+      const sourceId = doc.id;
+      const started = Date.now();
       const chunks = await db
         .select({ id: documentChunks.id, content: documentChunks.content })
         .from(documentChunks)
-        .where(eq(documentChunks.sourceId, doc.id))
-        .orderBy(asc(documentChunks.createdAt));
+        .where(eq(documentChunks.sourceId, sourceId))
+        .orderBy(asc(sql`(${documentChunks.metadata}->>'chunkIndex')::int`));
       const { results, requests: r } = await extractMany(chunks.map((c) => c.content));
       requests += r;
-      failedChunks += results.filter((x) => !x).length;
-      const payloads = results
-        .map((x, i) => (x ? { sourceId: doc.id, chunkId: chunks[i].id, ...x } : null))
-        .filter((p): p is NonNullable<typeof p> => Boolean(p));
-      await deleteGraphBySourceId(doc.id);
-      await upsertGraphBatch(payloads);
+      const failed = chunks.filter((_, i) => !results[i]).map((c) => c.id);
+      failedChunks += failed.length;
+      const payloads = results.flatMap((x, i) => (x ? [{ sourceId, chunkId: chunks[i].id, ...x }] : []));
+      await replaceSourceGraph(sourceId, payloads, failed);
+      const outcome: GraphOutcome = { chunks: chunks.length };
+      if (failed.length) outcome.failedChunks = failed.length;
+      if (failed.length === chunks.length) outcome.error = "No chunk could be extracted (LLM unavailable?)";
+      await writeLog({ sourceId, step: GRAPH_STEP, durationMs: Date.now() - started, ok: !outcome.error, detail: outcome });
       done += 1;
-      log(`  [${done}/${docs.length}] ${doc.title} — ${chunks.length} đoạn`);
+      log(`  [${done}/${docs.length}] ${doc.title} — ${chunks.length} đoạn${failed.length ? ` (${failed.length} lỗi)` : ""}`);
     }
   };
   await Promise.all(Array.from({ length: concurrency }, worker));
@@ -607,31 +689,39 @@ export async function reextractGraph(log: Log = console.log, concurrency = 3) {
   return { documents: docs.length, requests, failedChunks };
 }
 
-/** Run a build and record it in graph_builds (worker job / admin button). */
-export async function recordedBuild(options: { reextract?: boolean } = {}) {
-  const { graphBuilds } = await import("@/lib/db/schema");
-  const { eq } = await import("drizzle-orm");
-  const { invalidateCommunityCache } = await import("@/lib/graph/global-search");
+/** Run a build and record it in graph_builds (worker job, admin button, command line). */
+export async function recordedBuild(options: { reextract?: boolean; resolveWithLlm?: boolean; prune?: boolean } = {}) {
   const [run] = await db.insert(graphBuilds).values({ status: "running" }).returning({ id: graphBuilds.id });
   const lines: string[] = [];
   const log = (m: string) => {
     console.log(m);
     lines.push(m);
   };
-  try {
-    if (options.reextract) await reextractGraph(log);
-    const stats = await buildGraphIndex({ log });
-    await db
+  const finish = (result: { status: "done"; stats: Record<string, unknown> } | { status: "failed"; error: string }) =>
+    db
       .update(graphBuilds)
-      .set({ status: "done", finishedAt: new Date(), stats: stats as unknown as Record<string, unknown>, log: lines.join("\n") })
+      .set({ ...result, finishedAt: new Date(), log: lines.join("\n") })
       .where(eq(graphBuilds.id, run.id));
+  // Stopped by hand: a row left "running" would block the admin button for an hour.
+  const stop = () => {
+    void finish({ status: "failed", error: "Bị dừng giữa chừng" }).finally(() => process.exit(130));
+  };
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
+  try {
+    if (options.reextract) {
+      log("0. Trích xuất lại thực thể và quan hệ");
+      await reextractGraph(log);
+    }
+    const stats = await buildGraphIndex({ resolveWithLlm: options.resolveWithLlm, prune: options.prune, log });
+    await finish({ status: "done", stats: stats as unknown as Record<string, unknown> });
     invalidateCommunityCache();
     return stats;
   } catch (error) {
-    await db
-      .update(graphBuilds)
-      .set({ status: "failed", finishedAt: new Date(), error: error instanceof Error ? error.message : String(error), log: lines.join("\n") })
-      .where(eq(graphBuilds.id, run.id));
+    await finish({ status: "failed", error: error instanceof Error ? error.message : String(error) });
     throw error;
+  } finally {
+    process.off("SIGINT", stop);
+    process.off("SIGTERM", stop);
   }
 }

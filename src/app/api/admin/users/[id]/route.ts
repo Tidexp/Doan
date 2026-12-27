@@ -29,7 +29,7 @@ export async function PATCH(
   if (admin instanceof NextResponse) return admin;
 
   const { id } = await context.params;
-  const parsed = updateUserSchema.safeParse(await request.json());
+  const parsed = updateUserSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Dữ liệu không hợp lệ.", details: parsed.error.flatten() },

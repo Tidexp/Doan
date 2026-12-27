@@ -32,6 +32,11 @@ export function startDocumentWorker() {
     {
       connection: getRedis(),
       concurrency: env().WORKER_CONCURRENCY,
+      // The free Redis plan counts commands. New jobs still wake the worker at once;
+      // these only slow down the idle checks. The price: a job whose worker crashed
+      // is picked up again after about five minutes instead of thirty seconds.
+      drainDelay: 60,
+      stalledInterval: 300_000,
     },
   );
 

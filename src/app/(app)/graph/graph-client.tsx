@@ -155,7 +155,7 @@ export default function GraphClient({ role, initialView, initialDocument }: { ro
   }
 
   const current = VIEWS.find((v) => v.value === view)!;
-  const stats = build?.stats as { communities?: { total?: number }; modularity?: number; graph?: { nodes?: number; edges?: number } } | null;
+  const stats = build?.stats as { communities?: { total?: number; failed?: number }; modularity?: number; graph?: { nodes?: number; edges?: number } } | null;
 
   return (
     <div className="flex h-full min-h-0">
@@ -181,10 +181,10 @@ export default function GraphClient({ role, initialView, initialDocument }: { ro
                   {build?.status === "running" ? "Đang xây dựng…" : "Xây dựng lại cộng đồng"}
                 </button>
                 {build ? (
-                  <p className="text-xs text-(--muted)">
+                  <p className="max-w-sm text-xs text-(--muted) sm:text-right">
                     {build.status === "failed" ? `Lần gần nhất lỗi: ${build.error}` : null}
                     {build.status === "done" && build.finishedAt
-                      ? `Lần gần nhất: ${new Date(build.finishedAt).toLocaleString("vi-VN", { dateStyle: "short", timeStyle: "short" })}${stats?.communities?.total ? ` · ${stats.communities.total} cộng đồng` : ""}${typeof stats?.modularity === "number" ? ` · modularity ${stats.modularity.toFixed(3)}` : ""}`
+                      ? `Lần gần nhất: ${new Date(build.finishedAt).toLocaleString("vi-VN", { dateStyle: "short", timeStyle: "short" })}${stats?.communities?.total ? ` · ${stats.communities.total} cộng đồng` : ""}${stats?.communities?.failed ? ` (${stats.communities.failed} chưa viết được báo cáo)` : ""}${typeof stats?.modularity === "number" ? ` · modularity ${stats.modularity.toFixed(3)}` : ""}`
                       : null}
                   </p>
                 ) : null}

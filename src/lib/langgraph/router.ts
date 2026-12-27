@@ -1,6 +1,7 @@
 import { Annotation, END, START, StateGraph } from "@langchain/langgraph";
 import { env, hasGemini, hasNeo4j } from "@/lib/env";
 import type { RetrievalTrace } from "@/lib/db/schema";
+import { graphReachable } from "@/lib/graph/client";
 import { traverseRelatedChunks } from "@/lib/graph/queries";
 import {
   generateAnswer,
@@ -83,12 +84,9 @@ async function rewriteNode(state: typeof RagState.State) {
   return { searchQuery, route };
 }
 
-const GRAPH_COOLDOWN_MS = 5 * 60_000;
-let graphDownUntil = 0;
-
 async function retrieveNode(state: typeof RagState.State) {
   const graphWeight = GRAPH_WEIGHT[state.route];
-  const runGraph = graphWeight > 0 && hasNeo4j() && Date.now() >= graphDownUntil;
+  const runGraph = graphWeight > 0 && graphReachable();
 
   const [searchHits, graphHits] = await Promise.all([
     hybridSearch(state.searchQuery, state.allowedSourceIds, CANDIDATES, {
@@ -101,9 +99,8 @@ async function retrieveNode(state: typeof RagState.State) {
           const terms = [...phrases, ...words.filter((w) => w.length > 2)].slice(0, 12);
           const hits = await traverseRelatedChunks(terms, state.allowedSourceIds, 12, state.searchQuery).catch(
             (error: unknown) => {
-              graphDownUntil = Date.now() + GRAPH_COOLDOWN_MS;
               const reason = error instanceof Error ? error.message.split("\n")[0] : String(error);
-              console.warn(`Graph traversal skipped for 5 min: ${reason}`);
+              console.warn(`Graph traversal skipped: ${reason}`);
               return [];
             },
           );

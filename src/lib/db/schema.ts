@@ -321,7 +321,8 @@ export type CommunityFinding = {
 /**
  * GraphRAG community reports: hierarchical Leiden communities of the concept
  * graph, each summarised by the LLM (title, summary, importance, findings).
- * Level 0 = broadest; deeper levels split large communities.
+ * Level 0 = broadest; deeper levels split large communities; -1 = a draft written by
+ * a build that was not published.
  */
 export const graphCommunities = pgTable(
   "graph_communities",

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { desc, eq } from "drizzle-orm";
+import { asc, desc, eq, sql } from "drizzle-orm";
 import fs from "node:fs/promises";
 import { auth } from "@/auth";
 import {
@@ -10,8 +10,9 @@ import {
 import { listConflicts, listDuplicatePairs, openReports } from "@/lib/quality";
 import { db } from "@/lib/db";
 import { documentChunks, processingLogs, sources } from "@/lib/db/schema";
+import { graphReachable } from "@/lib/graph/client";
+import { graphStates } from "@/lib/graph/document-state";
 import { deleteGraphBySourceId } from "@/lib/graph/queries";
-import { hasNeo4j } from "@/lib/env";
 
 export async function GET(
   _request: Request,
@@ -37,19 +38,28 @@ export async function GET(
       metadata: documentChunks.metadata,
     })
     .from(documentChunks)
-    .where(eq(documentChunks.sourceId, id));
+    .where(eq(documentChunks.sourceId, id))
+    .orderBy(asc(sql`(${documentChunks.metadata}->>'chunkIndex')::int`));
 
+  // Without `detail`: error texts there name servers and settings.
   const logs = await db
-    .select()
+    .select({
+      id: processingLogs.id,
+      step: processingLogs.step,
+      durationMs: processingLogs.durationMs,
+      ok: processingLogs.ok,
+      createdAt: processingLogs.createdAt,
+    })
     .from(processingLogs)
     .where(eq(processingLogs.sourceId, id))
     .orderBy(desc(processingLogs.createdAt));
 
   // Only show findings whose other document the viewer may read too.
-  const [accessible, conflicts, duplicates] = await Promise.all([
+  const [accessible, conflicts, duplicates, graph] = await Promise.all([
     listAccessibleSourceIds(session.user).then((ids) => new Set(ids)),
     listConflicts([id]),
     listDuplicatePairs([id]),
+    graphStates([id]),
   ]);
   const visible = (left: string, right: string) => accessible.has(left) && accessible.has(right);
   const shownConflicts = conflicts.filter((c) => visible(c.leftSourceId, c.rightSourceId));
@@ -63,6 +73,7 @@ export async function GET(
   return NextResponse.json(
     {
       source,
+      graphState: graph.get(id) ?? null,
       chunks,
       logs,
       conflicts: shownConflicts,
@@ -106,9 +117,9 @@ export async function DELETE(
     // Delete from database (cascades to chunks, logs via schema)
     await db.delete(sources).where(eq(sources.id, id));
 
-    // Best effort: an unreachable Neo4j must not block deletion; orphaned graph
-    // nodes are filtered out at query time by the allowed source ids.
-    if (hasNeo4j()) {
+    // Best effort: an unreachable Neo4j must not block deletion. What stays in the
+    // graph is hidden by the allowed source ids, and removed by the next graph build.
+    if (graphReachable()) {
       await deleteGraphBySourceId(id).catch((graphError: unknown) =>
         console.warn(`Could not delete graph for ${id}:`, graphError instanceof Error ? graphError.message : graphError),
       );

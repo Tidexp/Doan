@@ -10,9 +10,11 @@
  *                mention, relationships between them, stated facts
  */
 import { asc, eq, inArray, sql } from "drizzle-orm";
+import neo4j from "neo4j-driver";
 import { db } from "@/lib/db";
 import { departments, documentChunks, sources } from "@/lib/db/schema";
-import { getNeo4j } from "@/lib/graph/client";
+import { hasNeo4j } from "@/lib/env";
+import { withGraph } from "@/lib/graph/client";
 import { listConflicts, listDuplicatePairs } from "@/lib/quality";
 
 export type GNode = { id: string; label: string; kind: string; weight?: number; alert?: boolean; title?: string; sourceId?: string; chunkId?: string };
@@ -29,9 +31,8 @@ export type GEdge = {
 export type GraphView = { nodes: GNode[]; edges: GEdge[]; info?: Record<string, unknown> };
 
 async function cypher<T = Record<string, unknown>>(query: string, params: Record<string, unknown> = {}): Promise<T[]> {
-  const neo = getNeo4j();
-  if (!neo) return [];
-  const result = await neo.executeQuery(query, params);
+  if (!hasNeo4j()) return [];
+  const result = await withGraph((neo) => neo.executeQuery(query, params));
   return result.records.map((r) => {
     const o = r.toObject() as Record<string, unknown>;
     for (const k of Object.keys(o)) {
@@ -45,8 +46,22 @@ async function cypher<T = Record<string, unknown>>(query: string, params: Record
 type CommunityRow = { id: string; level: number; parent_id: string | null; title: string; summary: string; rating: number; size: number; findings: Array<{ summary: string; explanation: string; sourceIds: string[]; chunkIds: string[] }> };
 
 async function communityRows() {
-  return (await db.execute(sql`SELECT id, level, parent_id, title, summary, rating, size, findings FROM graph_communities`)) as unknown as CommunityRow[];
+  // Below level 0 are drafts of an unfinished build.
+  return (await db.execute(sql`SELECT id, level, parent_id, title, summary, rating, size, findings FROM graph_communities WHERE level >= 0`)) as unknown as CommunityRow[];
 }
+
+/**
+ * A report is written from every document behind its community. Findings are
+ * shown one by one, to those who can read all documents a finding rests on; the
+ * title and summary (`complete`) only to those who can read all of them.
+ */
+function readableReport(report: CommunityRow, allowed: Set<string>) {
+  const findings = report.findings.filter((f) => f.sourceIds.length && f.sourceIds.every((s) => allowed.has(s)));
+  return { findings, complete: findings.length > 0 && findings.length === report.findings.length };
+}
+
+/** Name for a community the viewer can read only in part: the concepts from their own documents. */
+const ownTitle = (labels: string[]) => `Chủ đề: ${labels.slice(0, 3).join(", ")}`;
 
 /** The partition at a given depth: descend into children while they exist. */
 function partitionAt(rows: CommunityRow[], depth: number) {
@@ -62,7 +77,6 @@ function partitionAt(rows: CommunityRow[], depth: number) {
   return out;
 }
 
-/** Concept -> its community at the given depth (deepest membership not below it). */
 /**
  * Concept -> its community at the given depth (deepest membership not below it),
  * for concepts the viewer can see, with their label and mentions in readable documents.
@@ -90,18 +104,14 @@ export async function communitiesView(allowed: string[], depth = 0): Promise<Gra
   const readableConcepts = new Map<string, Array<{ label: string; mentions: number }>>();
   for (const c of concepts.values()) readableConcepts.set(c.id, [...(readableConcepts.get(c.id) ?? []), c]);
   // A community is shown if the viewer can read at least two of its concepts.
-  // Its LLM title / summary cover every document behind the report, so they are
-  // shown only when all of them are readable; otherwise the community is named
-  // after the concepts from the viewer's own documents. Findings are filtered
-  // one by one. Nothing from an unreadable document reaches the page.
+  // Nothing from an unreadable document reaches the page.
   const visible = rows
     .map((r) => {
-      const findings = r.findings.filter((f) => f.sourceIds.length && f.sourceIds.every((s) => allowedSet.has(s)));
-      const complete = findings.length === r.findings.length;
+      const { findings, complete } = readableReport(r, allowedSet);
       const own = (readableConcepts.get(r.id) ?? []).sort((a, b) => b.mentions - a.mentions);
       return {
         ...r,
-        title: complete ? r.title : `Chủ đề: ${own.slice(0, 3).map((c) => c.label).join(", ")}`,
+        title: complete ? r.title : ownTitle(own.map((c) => c.label)),
         summary: complete ? r.summary : "",
         findings,
         size: complete ? r.size : own.length,
@@ -159,7 +169,7 @@ export async function communitiesView(allowed: string[], depth = 0): Promise<Gra
 
 export async function entitiesView(allowed: string[], options: { community?: string; limit?: number } = {}): Promise<GraphView> {
   const limit = Math.min(150, options.limit ?? 70);
-  const concepts = await cypher<{ key: string; label: string; type: string; mentions: number; docs: number; community: string | null; communityTitle: string | null; description: string | null }>(
+  const concepts = await cypher<{ key: string; label: string; type: string; mentions: number; docs: number; community: string | null; description: string | null }>(
     `MATCH (c:Concept)<-[:INSTANCE_OF]-(e:Entity)
      WHERE e.sourceId IN $allowed AND NOT coalesce(c.stop, false)
        ${options.community ? "AND EXISTS { MATCH (c)-[:IN_COMMUNITY]->(:Community {id: $community}) }" : ""}
@@ -168,9 +178,21 @@ export async function entitiesView(allowed: string[], options: { community?: str
      ORDER BY mentions DESC LIMIT $limit
      OPTIONAL MATCH (c)-[:IN_COMMUNITY {level: 0}]->(com:Community)
      RETURN c.key AS key, coalesce(c.label, c.key) AS label, type, mentions, docs,
-            com.id AS community, com.title AS communityTitle, description`,
-    { allowed, limit, community: options.community ?? null },
+            com.id AS community, description`,
+    // A plain number is sent as a float, which LIMIT refuses.
+    { allowed, limit: neo4j.int(limit), community: options.community ?? null },
   );
+  const allowedSet = new Set(allowed);
+  const reports = new Map((await communityRows()).map((r) => [r.id, r]));
+  const titles: Record<string, string> = {};
+  for (const { community: id } of concepts) {
+    if (!id || titles[id]) continue;
+    const report = reports.get(id);
+    titles[id] =
+      report && readableReport(report, allowedSet).complete
+        ? report.title
+        : ownTitle(concepts.filter((c) => c.community === id).map((c) => c.label));
+  }
   const keys = concepts.map((c) => c.key);
   const relations = await cypher<{ a: string; b: string; predicate: string; n: number; strength: number }>(
     `MATCH (ca:Concept)<-[:INSTANCE_OF]-(a:Entity)-[r:RELATES_TO]->(b:Entity)-[:INSTANCE_OF]->(cb:Concept)
@@ -187,7 +209,7 @@ export async function entitiesView(allowed: string[], options: { community?: str
       label: c.label,
       kind: c.community ?? "none",
       weight: c.mentions,
-      title: `${c.label} (${c.type ?? "?"}) · ${c.mentions} lần nhắc trong ${c.docs} tài liệu${c.description ? `\n${c.description}` : ""}${c.communityTitle ? `\nCộng đồng: ${c.communityTitle}` : ""}`,
+      title: `${c.label} (${c.type ?? "?"}) · ${c.mentions} lần nhắc trong ${c.docs} tài liệu${c.description ? `\n${c.description}` : ""}${c.community ? `\nCộng đồng: ${titles[c.community]}` : ""}`,
     })),
     edges: relations.map((r) => ({
       id: `rel|${r.a}|${r.b}`,
@@ -197,9 +219,7 @@ export async function entitiesView(allowed: string[], options: { community?: str
       weight: 0.7 + Math.min(1.5, (Number(r.strength) / 10) * Math.log2(1 + Number(r.n))),
       title: `${r.predicate} · ${r.n} lần · độ mạnh TB ${Number(r.strength).toFixed(1)}`,
     })),
-    info: {
-      communities: Object.fromEntries(concepts.filter((c) => c.community).map((c) => [c.community!, c.communityTitle])),
-    },
+    info: { communities: titles },
   };
 }
 

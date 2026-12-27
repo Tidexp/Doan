@@ -8,6 +8,7 @@ import { conversations, messages, sources } from "@/lib/db/schema";
 import { hasGemini } from "@/lib/env";
 import type { RetrievalTrace } from "@/lib/db/schema";
 import { offlineAnswer, retrieveContext, runRag } from "@/lib/langgraph/router";
+import { normalizeCitations } from "@/lib/rag/citation-marks";
 import {
   AnswerGenerationUnavailableError,
   buildCitations,
@@ -38,12 +39,15 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const body = (await request.json()) as {
-    question?: string;
+  const body = (await request.json().catch(() => null)) as {
+    question?: unknown;
     conversationId?: string;
     contextSourceIds?: string[];
     stream?: boolean;
-  };
+  } | null;
+  if (!body) {
+    return NextResponse.json({ error: "Invalid request" }, { status: 400 });
+  }
   if (
     body.conversationId !== undefined &&
     !z.string().uuid().safeParse(body.conversationId).success
@@ -64,7 +68,7 @@ export async function POST(request: Request) {
       { status: 400 },
     );
   }
-  const question = body.question?.trim();
+  const question = typeof body.question === "string" ? body.question.trim() : "";
   if (question && question.length > 4000) {
     return NextResponse.json({ error: "Câu hỏi quá dài (tối đa 4000 ký tự)." }, { status: 400 });
   }
@@ -118,76 +122,75 @@ export async function POST(request: Request) {
     }
     allowedSourceIds = selectedSourceIds;
   }
-  // Short history for follow-up rewriting and answer context.
-  const history: HistoryTurn[] = body.conversationId
-    ? (
-        await db
-          .select({ role: messages.role, content: messages.content })
-          .from(messages)
-          .where(eq(messages.conversationId, body.conversationId))
-          .orderBy(desc(messages.createdAt))
-          .limit(HISTORY_MESSAGES)
-      )
-        .reverse()
-        .flatMap((row) =>
-          row.role === "user" || row.role === "assistant"
-            ? [{ role: row.role, content: row.content } as HistoryTurn]
-            : [],
-        )
+  const recent = body.conversationId
+    ? await db
+        .select({ role: messages.role, content: messages.content })
+        .from(messages)
+        .where(eq(messages.conversationId, body.conversationId))
+        .orderBy(desc(messages.createdAt))
+        .limit(HISTORY_MESSAGES + 1)
     : [];
+  // Asked before and never answered (the model was busy, the page was closed): this
+  // is the retry, so the question is already stored and not part of its own history.
+  const isRetry = recent[0]?.role === "user" && recent[0].content === question;
+  // Short history for follow-up rewriting and answer context.
+  const history: HistoryTurn[] = recent
+    .slice(isRetry ? 1 : 0)
+    .slice(0, HISTORY_MESSAGES)
+    .reverse()
+    .flatMap((row) =>
+      row.role === "user" || row.role === "assistant"
+        ? [{ role: row.role, content: row.content } as HistoryTurn]
+        : [],
+    );
 
-  const ensureConversation = async () => {
-    if (body.conversationId) return body.conversationId;
-    const [created] = await db
-      .insert(conversations)
-      .values({ userId: session.user.id, title: question.slice(0, 80) })
-      .returning({ id: conversations.id });
-    return created.id;
+  /** Stored before the answer is attempted, so a failure does not lose the question. */
+  const saveQuestion = async () => {
+    let conversationId = body.conversationId;
+    if (!conversationId) {
+      const [created] = await db
+        .insert(conversations)
+        .values({ userId: session.user.id, title: question.slice(0, 80) })
+        .returning({ id: conversations.id });
+      conversationId = created.id;
+    }
+    if (!isRetry) await db.insert(messages).values({ conversationId, role: "user", content: question });
+    return conversationId;
   };
 
-  const saveTurn = async (
+  const saveAnswer = async (
     conversationId: string,
     answer: string,
     citations: Citation[],
     trace: RetrievalTrace,
   ) => {
-    // Explicit timestamps keep user → assistant order stable (same-statement
-    // defaultNow() would give both rows the identical createdAt).
-    const now = Date.now();
-    const [, assistant] = await db
+    const [row] = await db
       .insert(messages)
-      .values([
-        { conversationId, role: "user", content: question, createdAt: new Date(now) },
-        {
-          conversationId,
-          role: "assistant",
-          content: answer,
-          citations,
-          retrieval: trace,
-          createdAt: new Date(now + 1),
-        },
-      ])
+      .values({ conversationId, role: "assistant", content: answer, citations, retrieval: trace })
       .returning({ id: messages.id });
-    return assistant.id;
+    return row.id;
   };
 
   if (!body.stream) {
-    let result;
+    const conversationId = await saveQuestion();
     try {
-      result = await runRag({ question, history, allowedSourceIds });
+      const result = await runRag({ question, history, allowedSourceIds });
+      const messageId = await saveAnswer(conversationId, result.answer, result.citations, result.trace);
+      return NextResponse.json({
+        conversationId,
+        messageId,
+        answer: result.answer,
+        citations: result.citations,
+        route: result.route,
+      });
     } catch (error) {
-      if (error instanceof AnswerGenerationUnavailableError) return overloaded();
-      throw error;
+      const busy = error instanceof AnswerGenerationUnavailableError;
+      if (!busy) console.error("Chat failed:", error);
+      return NextResponse.json(
+        { error: failureText(error), conversationId },
+        busy ? { status: 503, headers: { "Retry-After": "2" } } : { status: 500 },
+      );
     }
-    const conversationId = await ensureConversation();
-    const messageId = await saveTurn(conversationId, result.answer, result.citations, result.trace);
-    return NextResponse.json({
-      conversationId,
-      messageId,
-      answer: result.answer,
-      citations: result.citations,
-      route: result.route,
-    });
   }
 
   // Streaming: server-sent events over a POST response.
@@ -207,16 +210,26 @@ export async function POST(request: Request) {
         }
       };
 
-      let answer = "";
       try {
+        const conversationId = await saveQuestion();
+        // Sent before the search starts: whatever fails later, a retry stays in this conversation.
+        send({ type: "meta", conversationId });
         const context = await retrieveContext({ question, history, allowedSourceIds });
-        const conversationId = await ensureConversation();
         send({ type: "meta", conversationId, route: context.route, searchQuery: context.searchQuery });
 
+        let answer = "";
+        let interrupted = false;
         if (hasGemini()) {
-          for await (const delta of streamAnswer(question, context.chunks, history, abort.signal, context.graphContext)) {
-            answer += delta;
-            send({ type: "delta", text: delta });
+          try {
+            for await (const delta of streamAnswer(question, context.chunks, history, abort.signal, context.graphContext)) {
+              answer += delta;
+              send({ type: "delta", text: delta });
+            }
+          } catch (error) {
+            // Broken off part-way: what was written is worth keeping, marked as incomplete.
+            if (!answer.trim()) throw error;
+            interrupted = true;
+            if (!abort.signal.aborted) console.error("Answer was cut off:", error);
           }
         } else {
           answer = offlineAnswer(context.chunks).answer;
@@ -224,24 +237,22 @@ export async function POST(request: Request) {
         }
 
         const stopped = abort.signal.aborted;
-        if (stopped) answer = `${answer.trimEnd()}
+        if (!answer.trim()) {
+          // Stopped before the first word: the question stays, unanswered.
+          if (stopped) return;
+          throw new Error("The model returned an empty answer");
+        }
+        answer = normalizeCitations(answer, context.chunks.length);
+        if (stopped || interrupted) answer = `${answer.trimEnd()}
 
-_(Đã dừng)_`;
+_(${stopped ? "Đã dừng" : "Câu trả lời bị gián đoạn"})_`;
         const citations = buildCitations(answer, context.chunks);
-        const messageId = answer.trim()
-          ? await saveTurn(conversationId, answer, citations, context.trace)
-          : undefined;
+        const messageId = await saveAnswer(conversationId, answer, citations, context.trace);
         send({ type: "done", conversationId, messageId, answer, citations, route: context.route, stopped });
       } catch (error) {
         if (!abort.signal.aborted) {
           console.error("Chat stream failed:", error);
-          send({
-            type: "error",
-            error:
-              error instanceof AnswerGenerationUnavailableError
-                ? "Dịch vụ trả lời đang quá tải. Vui lòng thử lại sau."
-                : "Đã xảy ra lỗi khi tạo câu trả lời.",
-          });
+          send({ type: "error", error: failureText(error) });
         }
       } finally {
         try {
@@ -266,9 +277,8 @@ _(Đã dừng)_`;
   });
 }
 
-function overloaded() {
-  return NextResponse.json(
-    { error: "Dịch vụ trả lời đang quá tải. Vui lòng thử lại sau." },
-    { status: 503, headers: { "Retry-After": "2" } },
-  );
+function failureText(error: unknown) {
+  return error instanceof AnswerGenerationUnavailableError
+    ? "Dịch vụ trả lời đang quá tải. Vui lòng thử lại sau."
+    : "Đã xảy ra lỗi khi tạo câu trả lời.";
 }

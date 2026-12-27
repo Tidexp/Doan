@@ -17,6 +17,7 @@
     "bench:pipeline": "tsx scripts/bench-pipeline.ts",
     "test:permissions": "tsx scripts/test-permissions.ts",
     "test:leiden": "tsx scripts/test-leiden.ts",
+    "test:graph": "tsx scripts/test-graph.ts",
     "graph:build": "tsx scripts/graph-build.ts"
   },
   "dependencies": {

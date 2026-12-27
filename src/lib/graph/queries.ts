@@ -1,5 +1,6 @@
-import neo4j from "neo4j-driver";
-import { getNeo4j } from "./client";
+import neo4j, { type ManagedTransaction } from "neo4j-driver";
+import { hasNeo4j } from "@/lib/env";
+import { getNeo4j, graphTransaction, withGraph } from "./client";
 import type {
   ExtractedConflict,
   ExtractedEntity,
@@ -16,147 +17,140 @@ export type GraphPayload = {
   facts?: ExtractedFact[];
 };
 
-export async function upsertGraphBatch(payloads: GraphPayload[]) {
-  const neo = getNeo4j();
-  if (!neo || payloads.length === 0) return;
+/** Add entities, relations, stated facts and in-chunk conflicts (the old ones are already gone). */
+async function writePayloads(tx: ManagedTransaction, payloads: GraphPayload[]) {
+  const entities = payloads.flatMap((p) =>
+    p.entities.map((e) => ({
+      canonicalLabel: e.canonicalLabel,
+      label: e.label,
+      type: e.type,
+      description: e.description ?? "",
+      sourceId: p.sourceId,
+      chunkId: p.chunkId,
+    })),
+  );
+  const relations = payloads.flatMap((p) =>
+    p.relations.map((r) => ({
+      from: r.from,
+      to: r.to,
+      predicate: r.predicate,
+      description: r.description ?? "",
+      strength: r.strength ?? 5,
+      sourceId: p.sourceId,
+      chunkId: p.chunkId,
+    })),
+  );
+  const conflicts = payloads.flatMap((p) =>
+    p.conflicts.map((c) => ({
+      left: c.left,
+      right: c.right,
+      reason: c.reason,
+      sourceId: p.sourceId,
+      chunkId: p.chunkId,
+    })),
+  );
 
-  const session = neo.session();
-  try {
-    const entities = payloads.flatMap((p) =>
-      p.entities.map((e) => ({
-        canonicalLabel: e.canonicalLabel,
-        label: e.label,
-        type: e.type,
-        description: e.description ?? "",
-        sourceId: p.sourceId,
-        chunkId: p.chunkId,
-      })),
+  // UNWIND batch writes — never insert one node per round-trip.
+  if (entities.length) {
+    await tx.run(
+      `
+      UNWIND $rows AS row
+      MERGE (e:Entity {canonicalLabel: row.canonicalLabel, sourceId: row.sourceId, chunkId: row.chunkId})
+      SET e.label = row.label, e.type = row.type, e.description = row.description
+      WITH e, row
+      // A label merged into another concept (entity resolution) follows its alias.
+      OPTIONAL MATCH (:Alias {key: row.canonicalLabel})-[:ALIAS_OF]->(target:Concept)
+      WITH e, row, coalesce(target.key, row.canonicalLabel) AS conceptKey
+      // One Concept per canonical label links every mention across chunks and documents.
+      MERGE (c:Concept {key: conceptKey})
+      ON CREATE SET c.label = row.label
+      MERGE (e)-[:INSTANCE_OF]->(c)
+      `,
+      { rows: entities },
     );
-    const relations = payloads.flatMap((p) =>
-      p.relations.map((r) => ({
-        from: r.from,
-        to: r.to,
-        predicate: r.predicate,
-        description: r.description ?? "",
-        strength: r.strength ?? 5,
-        sourceId: p.sourceId,
-        chunkId: p.chunkId,
-      })),
+  }
+
+  if (relations.length) {
+    await tx.run(
+      `
+      UNWIND $rows AS row
+      MATCH (a:Entity {canonicalLabel: row.from, sourceId: row.sourceId, chunkId: row.chunkId})
+      MATCH (b:Entity {canonicalLabel: row.to, sourceId: row.sourceId, chunkId: row.chunkId})
+      MERGE (a)-[r:RELATES_TO {predicate: row.predicate}]->(b)
+      SET r.description = row.description, r.strength = row.strength
+      `,
+      { rows: relations },
     );
-    const conflicts = payloads.flatMap((p) =>
-      p.conflicts.map((c) => ({
-        left: c.left,
-        right: c.right,
-        reason: c.reason,
-        sourceId: p.sourceId,
-        chunkId: p.chunkId,
-      })),
-    );
+  }
 
-    // UNWIND batch writes — never insert one node per round-trip.
-    if (entities.length) {
-      await session.run(
-        `
-        UNWIND $rows AS row
-        MERGE (e:Entity {canonicalLabel: row.canonicalLabel, sourceId: row.sourceId, chunkId: row.chunkId})
-        SET e.label = row.label, e.type = row.type, e.description = row.description
-        WITH e, row
-        // A label merged into another concept (entity resolution) follows its alias.
-        OPTIONAL MATCH (:Alias {key: row.canonicalLabel})-[:ALIAS_OF]->(target:Concept)
-        WITH e, row, coalesce(target.key, row.canonicalLabel) AS conceptKey
-        // One Concept per canonical label links every mention across chunks and documents.
-        MERGE (c:Concept {key: conceptKey})
-        ON CREATE SET c.label = row.label
-        MERGE (e)-[:INSTANCE_OF]->(c)
-        `,
-        { rows: entities },
-      );
-    }
-
-    if (relations.length) {
-      await session.run(
-        `
-        UNWIND $rows AS row
-        MATCH (a:Entity {canonicalLabel: row.from, sourceId: row.sourceId, chunkId: row.chunkId})
-        MATCH (b:Entity {canonicalLabel: row.to, sourceId: row.sourceId, chunkId: row.chunkId})
-        MERGE (a)-[r:RELATES_TO {predicate: row.predicate}]->(b)
-        SET r.description = row.description, r.strength = row.strength
-        `,
-        { rows: relations },
-      );
-    }
-
-    const coOccurs = payloads.flatMap((p) => {
-      const labels = p.entities.map((e) => e.canonicalLabel).slice(0, 15);
-      const pairs: Array<{
-        from: string;
-        to: string;
-        sourceId: string;
-        chunkId: string;
-      }> = [];
-      for (let i = 0; i < labels.length; i++) {
-        for (let j = i + 1; j < labels.length; j++) {
-          pairs.push({
-            from: labels[i],
-            to: labels[j],
-            sourceId: p.sourceId,
-            chunkId: p.chunkId,
-          });
-        }
+  const coOccurs = payloads.flatMap((p) => {
+    const labels = p.entities.map((e) => e.canonicalLabel).slice(0, 15);
+    const pairs: Array<{
+      from: string;
+      to: string;
+      sourceId: string;
+      chunkId: string;
+    }> = [];
+    for (let i = 0; i < labels.length; i++) {
+      for (let j = i + 1; j < labels.length; j++) {
+        pairs.push({
+          from: labels[i],
+          to: labels[j],
+          sourceId: p.sourceId,
+          chunkId: p.chunkId,
+        });
       }
-      return pairs;
-    });
-
-    if (coOccurs.length) {
-      await session.run(
-        `
-        UNWIND $rows AS row
-        MATCH (a:Entity {canonicalLabel: row.from, sourceId: row.sourceId, chunkId: row.chunkId})
-        MATCH (b:Entity {canonicalLabel: row.to, sourceId: row.sourceId, chunkId: row.chunkId})
-        MERGE (a)-[:RELATES_TO {predicate: "co_occurs"}]->(b)
-        `,
-        { rows: coOccurs },
-      );
     }
+    return pairs;
+  });
 
-    const facts = payloads.flatMap((p) =>
-      (p.facts ?? []).map((f) => ({ ...f, sourceId: p.sourceId, chunkId: p.chunkId })),
+  if (coOccurs.length) {
+    await tx.run(
+      `
+      UNWIND $rows AS row
+      MATCH (a:Entity {canonicalLabel: row.from, sourceId: row.sourceId, chunkId: row.chunkId})
+      MATCH (b:Entity {canonicalLabel: row.to, sourceId: row.sourceId, chunkId: row.chunkId})
+      MERGE (a)-[:RELATES_TO {predicate: "co_occurs"}]->(b)
+      `,
+      { rows: coOccurs },
     );
-    if (facts.length) {
-      // Facts hang off a shared Subject node, so the same subject in different
-      // documents is one node: contradictions are then a 1-hop graph pattern.
-      await session.run(
-        `
-        UNWIND $rows AS row
-        MERGE (s:Subject {key: row.subjectKey})
-        ON CREATE SET s.label = row.subject
-        CREATE (f:Fact {
-          sourceId: row.sourceId, chunkId: row.chunkId,
-          subject: row.subject, attribute: row.attribute, value: row.value,
-          attributeKey: row.attributeKey, valueKey: row.valueKey, topicKey: row.topicKey
-        })
-        CREATE (s)-[:HAS_FACT]->(f)
-        `,
-        { rows: facts },
-      );
-    }
+  }
 
-    if (conflicts.length) {
-      await session.run(
-        `
-        UNWIND $rows AS row
-        MERGE (a:Entity {canonicalLabel: toLower(row.left), sourceId: row.sourceId, chunkId: row.chunkId})
-        SET a.label = row.left, a.type = 'CLAIM'
-        MERGE (b:Entity {canonicalLabel: toLower(row.right), sourceId: row.sourceId, chunkId: row.chunkId})
-        SET b.label = row.right, b.type = 'CLAIM'
-        MERGE (a)-[r:CONFLICTS_WITH]->(b)
-        SET r.reason = row.reason
-        `,
-        { rows: conflicts },
-      );
-    }
-  } finally {
-    await session.close();
+  const facts = payloads.flatMap((p) =>
+    (p.facts ?? []).map((f) => ({ ...f, sourceId: p.sourceId, chunkId: p.chunkId })),
+  );
+  if (facts.length) {
+    // Facts hang off a shared Subject node, so the same subject in different
+    // documents is one node: contradictions are then a 1-hop graph pattern.
+    await tx.run(
+      `
+      UNWIND $rows AS row
+      MERGE (s:Subject {key: row.subjectKey})
+      ON CREATE SET s.label = row.subject
+      CREATE (f:Fact {
+        sourceId: row.sourceId, chunkId: row.chunkId,
+        subject: row.subject, attribute: row.attribute, value: row.value,
+        attributeKey: row.attributeKey, valueKey: row.valueKey, topicKey: row.topicKey
+      })
+      CREATE (s)-[:HAS_FACT]->(f)
+      `,
+      { rows: facts },
+    );
+  }
+
+  if (conflicts.length) {
+    await tx.run(
+      `
+      UNWIND $rows AS row
+      MERGE (a:Entity {canonicalLabel: toLower(row.left), sourceId: row.sourceId, chunkId: row.chunkId})
+      SET a.label = row.left, a.type = 'CLAIM'
+      MERGE (b:Entity {canonicalLabel: toLower(row.right), sourceId: row.sourceId, chunkId: row.chunkId})
+      SET b.label = row.right, b.type = 'CLAIM'
+      MERGE (a)-[r:CONFLICTS_WITH]->(b)
+      SET r.reason = row.reason
+      `,
+      { rows: conflicts },
+    );
   }
 }
 
@@ -190,11 +184,9 @@ export async function traverseRelatedChunks(
   limit = 12,
   question = "",
 ): Promise<GraphHit[]> {
-  const neo = getNeo4j();
-  if (!neo || terms.length === 0 || allowedSourceIds.length === 0) return [];
-  const session = neo.session();
-  try {
-    const result = await session.run(
+  if (!hasNeo4j() || terms.length === 0 || allowedSourceIds.length === 0) return [];
+  const result = await withGraph((neo) =>
+    neo.executeQuery(
       `
       MATCH (seed:Entity)
       WHERE seed.sourceId IN $allowed
@@ -229,16 +221,14 @@ export async function traverseRelatedChunks(
         allowed: allowedSourceIds,
         limit: neo4j.int(limit),
       },
-    );
-    return result.records.map((record) => ({
-      chunkId: record.get("chunkId") as string,
-      sourceId: record.get("sourceId") as string,
-      entity: record.get("entity") as string,
-      hops: Number(record.get("hops")),
-    }));
-  } finally {
-    await session.close();
-  }
+    ),
+  );
+  return result.records.map((record) => ({
+    chunkId: record.get("chunkId") as string,
+    sourceId: record.get("sourceId") as string,
+    entity: record.get("entity") as string,
+    hops: Number(record.get("hops")),
+  }));
 }
 
 /** Link existing Entity mentions to shared Concept nodes (graphs built before Concepts existed). */
@@ -265,18 +255,19 @@ export type TopicFact = { sourceId: string; chunkId: string; subject: string; at
  * graph neighbourhood of a conflict (who else states a value for it, and which).
  */
 export async function factsForTopic(subject: string, attribute: string, limit = 60): Promise<TopicFact[]> {
-  const neo = getNeo4j();
-  if (!neo) return [];
+  if (!hasNeo4j()) return [];
   const { factKey, topicKey } = await import("@/lib/rag/extract");
-  const result = await neo.executeQuery(
-    `
-    MATCH (s:Subject)-[:HAS_FACT]->(f:Fact)
-    WHERE f.topicKey = $topic OR (s.key = $subjectKey AND f.attributeKey = $attributeKey)
-    RETURN DISTINCT f.sourceId AS sourceId, f.chunkId AS chunkId, s.label AS subject,
-           f.attribute AS attribute, f.value AS value
-    LIMIT ${Math.max(1, Math.floor(limit))}
-    `,
-    { topic: topicKey(subject, attribute), subjectKey: factKey(subject), attributeKey: factKey(attribute) },
+  const result = await withGraph((neo) =>
+    neo.executeQuery(
+      `
+      MATCH (s:Subject)-[:HAS_FACT]->(f:Fact)
+      WHERE f.topicKey = $topic OR (s.key = $subjectKey AND f.attributeKey = $attributeKey)
+      RETURN DISTINCT f.sourceId AS sourceId, f.chunkId AS chunkId, s.label AS subject,
+             f.attribute AS attribute, f.value AS value
+      LIMIT ${Math.max(1, Math.floor(limit))}
+      `,
+      { topic: topicKey(subject, attribute), subjectKey: factKey(subject), attributeKey: factKey(attribute) },
+    ),
   );
   return result.records.map((r) => r.toObject() as TopicFact);
 }
@@ -302,44 +293,59 @@ export async function backfillFactTopicKeys() {
   return rows.length;
 }
 
-export async function deleteGraphBySourceId(sourceId: string) {
-  const neo = getNeo4j();
-  if (!neo) return;
-  const session = neo.session();
-  try {
-    // Delete all entities and relationships for this source
-    await session.run(
-      `
-      MATCH (e:Entity {sourceId: $sourceId})
-      DETACH DELETE e
-      `,
-      { sourceId },
-    );
-    await session.run(`MATCH (f:Fact {sourceId: $sourceId}) DETACH DELETE f`, { sourceId });
-    await session.run(`MATCH (c:Concept) WHERE NOT (c)<-[:INSTANCE_OF]-() DELETE c`);
-    await session.run(`MATCH (s:Subject) WHERE NOT (s)-[:HAS_FACT]->() DELETE s`);
-  } finally {
-    await session.close();
-  }
+/**
+ * Drop concepts and subjects that nothing refers to any more. A concept can still
+ * belong to a community, so it has to be detached: a plain DELETE is refused
+ * there, and used to take the document's whole graph write down with it.
+ */
+async function dropOrphans(tx: ManagedTransaction) {
+  await tx.run(`MATCH (c:Concept) WHERE NOT (c)<-[:INSTANCE_OF]-() DETACH DELETE c`);
+  await tx.run(`MATCH (s:Subject) WHERE NOT (s)-[:HAS_FACT]->() DETACH DELETE s`);
 }
 
-export async function deleteGraphByChunkId(sourceId: string, chunkId: string) {
-  const neo = getNeo4j();
-  if (!neo) return;
-  const session = neo.session();
-  try {
-    await session.run(
-      `
-      MATCH (e:Entity {sourceId: $sourceId, chunkId: $chunkId})
-      DETACH DELETE e
-      `,
-      { sourceId, chunkId },
-    );
-    await session.run(`MATCH (f:Fact {sourceId: $sourceId, chunkId: $chunkId}) DETACH DELETE f`, {
-      sourceId,
-      chunkId,
-    });
-  } finally {
-    await session.close();
-  }
+/**
+ * Replace what the graph knows about a document, all or nothing: if the write
+ * fails, the previous graph is still there. `keepChunkIds` are chunks whose
+ * extraction failed this time; what was known about them stays too.
+ * Orphans go last, so concepts that are mentioned again keep their community.
+ */
+export async function replaceSourceGraph(sourceId: string, payloads: GraphPayload[], keepChunkIds: string[] = []) {
+  await graphTransaction(async (tx) => {
+    for (const label of ["Entity", "Fact"]) {
+      await tx.run(`MATCH (n:${label} {sourceId: $sourceId}) WHERE NOT n.chunkId IN $keepChunkIds DETACH DELETE n`, {
+        sourceId,
+        keepChunkIds,
+      });
+    }
+    await writePayloads(tx, payloads);
+    await dropOrphans(tx);
+  });
+}
+
+/** The same for one edited chunk. */
+export async function replaceChunkGraph(payload: GraphPayload) {
+  const { sourceId, chunkId } = payload;
+  await graphTransaction(async (tx) => {
+    for (const label of ["Entity", "Fact"]) {
+      await tx.run(`MATCH (n:${label} {sourceId: $sourceId, chunkId: $chunkId}) DETACH DELETE n`, { sourceId, chunkId });
+    }
+    await writePayloads(tx, [payload]);
+    await dropOrphans(tx);
+  });
+}
+
+export async function deleteGraphBySourceId(sourceId: string) {
+  if (!hasNeo4j()) return;
+  await replaceSourceGraph(sourceId, []);
+}
+
+/** Every document the graph has data for. */
+export async function graphSourceIds(): Promise<string[]> {
+  const result = await withGraph((neo) =>
+    neo.executeQuery(`
+      MATCH (e:Entity) RETURN DISTINCT e.sourceId AS id
+      UNION
+      MATCH (f:Fact) RETURN DISTINCT f.sourceId AS id`),
+  );
+  return result.records.map((r) => r.get("id") as string);
 }

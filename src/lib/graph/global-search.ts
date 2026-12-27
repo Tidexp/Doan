@@ -12,13 +12,13 @@
  *               points rest on become the citable evidence ([#n])
  *
  * Access control: a finding is used only if the user may read every document
- * it rests on; a report's free-text summary only if that holds for all of its
+ * it rests on; a report's title and summary only if that holds for all of its
  * findings. Reports are cross-document, so this is what keeps them from leaking.
  */
 import { sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import type { CommunityFinding } from "@/lib/db/schema";
-import { getNeo4j } from "@/lib/graph/client";
+import { graphReachable, withGraph } from "@/lib/graph/client";
 import { env } from "@/lib/env";
 import { backgroundModels, gemini, parseJsonObject } from "@/lib/llm/gemini";
 import { pooled } from "@/lib/llm/limit";
@@ -34,7 +34,7 @@ type CommunityRow = {
   findings: CommunityFinding[];
 };
 
-type Usable = CommunityRow & { usableFindings: CommunityFinding[]; showSummary: boolean };
+type Usable = CommunityRow & { usableFindings: CommunityFinding[] };
 
 const MAP_BATCH = 4;
 const MAX_REPORTS = 16;
@@ -45,7 +45,7 @@ let cache: { at: number; rows: CommunityRow[] } | null = null;
 async function communities() {
   if (cache && Date.now() - cache.at < 60_000) return cache.rows;
   const rows = (await db.execute(sql`
-    SELECT id, level, parent_id, title, summary, rating, findings FROM graph_communities
+    SELECT id, level, parent_id, title, summary, rating, findings FROM graph_communities WHERE level >= 0
   `)) as unknown as CommunityRow[];
   cache = { at: Date.now(), rows };
   return rows;
@@ -63,7 +63,9 @@ function usableFor(rows: CommunityRow[], allowed: Set<string>): Usable[] {
   return rows
     .map((r) => {
       const usableFindings = r.findings.filter((f) => f.sourceIds.length > 0 && f.sourceIds.every((s) => allowed.has(s)));
-      return { ...r, usableFindings, showSummary: usableFindings.length === r.findings.length };
+      if (usableFindings.length === r.findings.length) return { ...r, usableFindings };
+      // Read in part: named after what this user may see.
+      return { ...r, usableFindings, title: usableFindings[0]?.summary ?? "", summary: "" };
     })
     .filter((r) => r.usableFindings.length > 0);
 }
@@ -114,7 +116,7 @@ async function mapBatch(question: string, batch: Usable[], timeoutMs: number): P
           return `  [${id}] ${f.summary}${f.explanation ? `: ${f.explanation}` : ""}`;
         })
         .join("\n");
-      return `R${ri + 1}. ${r.title} (mức quan trọng ${r.rating}/10)${r.showSummary && r.summary ? `\n  Tóm tắt: ${r.summary}` : ""}\n${findings}`;
+      return `R${ri + 1}. ${r.title} (mức quan trọng ${r.rating}/10)${r.summary ? `\n  Tóm tắt: ${r.summary}` : ""}\n${findings}`;
     })
     .join("\n\n");
   const prompt = `Bạn tổng hợp tri thức từ các BÁO CÁO CỘNG ĐỒNG của đồ thị tri thức doanh nghiệp để trả lời một câu hỏi.
@@ -226,11 +228,11 @@ async function localEvidence(question: string, allowedSourceIds: string[], exclu
  * the user may read only.
  */
 export async function localGraphContext(chunkIds: string[], allowedSourceIds: string[]) {
-  const neo = getNeo4j();
-  if (!neo || chunkIds.length === 0) return "";
+  if (!graphReachable() || chunkIds.length === 0) return "";
   const allowed = new Set(allowedSourceIds);
+  const run = (query: string, params: Record<string, unknown>) => withGraph((neo) => neo.executeQuery(query, params));
   try {
-    const entities = await neo.executeQuery(
+    const entities = await run(
       `
       MATCH (e:Entity)-[:INSTANCE_OF]->(c:Concept)
       WHERE e.chunkId IN $chunkIds AND NOT coalesce(c.stop, false)
@@ -249,7 +251,7 @@ export async function localGraphContext(chunkIds: string[], allowedSourceIds: st
     const rows = entities.records.map((r) => r.toObject() as { key: string; label: string; type: string; docs: { toNumber(): number } | number; descriptions: string[]; community: string | null });
     if (rows.length === 0) return "";
     const keys = rows.map((r) => r.key);
-    const relations = await neo.executeQuery(
+    const relations = await run(
       `
       MATCH (ca:Concept)<-[:INSTANCE_OF]-(a:Entity)-[r:RELATES_TO]->(b:Entity)-[:INSTANCE_OF]->(cb:Concept)
       WHERE ca.key IN $keys AND cb.key IN $keys AND ca <> cb AND r.predicate <> "co_occurs"

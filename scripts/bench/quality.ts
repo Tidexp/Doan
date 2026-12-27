@@ -32,8 +32,13 @@ async function main() {
   const title = new Map(bench.map((s) => [s.id, s.title]));
   if (process.argv.includes("--redetect")) {
     const { detectConflicts } = await import("../../src/lib/graph/cross-document-conflicts");
+    const { documentChunks } = await import("../../src/lib/db/schema");
+    const { eq } = await import("drizzle-orm");
     const started = Date.now();
-    for (const s of bench) await detectConflicts(s.id);
+    for (const s of bench) {
+      const chunks = await db.select({ id: documentChunks.id }).from(documentChunks).where(eq(documentChunks.sourceId, s.id));
+      await detectConflicts(s.id, [], chunks.map((c) => c.id));
+    }
     console.log(`Đã chạy lại phát hiện mâu thuẫn cho ${bench.length} tài liệu (${((Date.now() - started) / 1000).toFixed(0)} s)
 `);
   }

@@ -1,14 +1,15 @@
-import { inArray, or, eq, and, sql } from "drizzle-orm";
+import { inArray, isNull, or, eq, and, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { conflictFlags, documentChunks, sources } from "@/lib/db/schema";
-import { hasGemini } from "@/lib/env";
-import { getNeo4j } from "@/lib/graph/client";
+import { hasGemini, hasNeo4j } from "@/lib/env";
+import { graphTransaction } from "@/lib/graph/client";
 import { extractModel, parseJsonObject } from "@/lib/llm/gemini";
+import { conflictKey } from "@/lib/quality";
 
 /** A contradiction stated inside one chunk (from graph extraction). */
 export type InChunkConflict = { chunkId: string; left: string; right: string; reason: string };
 
-type Candidate = {
+export type Candidate = {
   subject: string;
   attribute: string;
   leftValue: string;
@@ -27,32 +28,35 @@ const CONTEXT_CHARS = 400;
  * Graph pattern for an opposing relation: two Fact nodes about the same thing
  * with a different value, in different documents. "Same thing" = same Subject
  * node and attribute, or the same topicKey (same words, split differently).
+ * Waits for the write lock: the other document may be replacing its facts now.
  */
-async function findCandidates(sourceId: string): Promise<Candidate[]> {
-  const neo = getNeo4j();
-  if (!neo) return [];
-  const result = await neo.executeQuery(
-    `
-    CALL {
-      MATCH (s:Subject)-[:HAS_FACT]->(a:Fact {sourceId: $sourceId})
-      MATCH (s)-[:HAS_FACT]->(b:Fact)
-      WHERE b.sourceId <> $sourceId
-        AND b.attributeKey = a.attributeKey
-        AND b.valueKey <> a.valueKey
-      RETURN s.label AS subject, a, b
-      UNION
-      MATCH (s:Subject)-[:HAS_FACT]->(a:Fact {sourceId: $sourceId})
-      WHERE a.topicKey IS NOT NULL
-      MATCH (b:Fact {topicKey: a.topicKey})
-      WHERE b.sourceId <> $sourceId AND b.valueKey <> a.valueKey
-      RETURN s.label AS subject, a, b
-    }
-    RETURN subject, a.attribute AS attribute,
-           a.value AS leftValue, a.chunkId AS leftChunkId,
-           b.value AS rightValue, b.chunkId AS rightChunkId, b.sourceId AS rightSourceId
-    LIMIT ${MAX_CANDIDATES}
-    `,
-    { sourceId },
+async function findCandidates(sourceId: string, chunkIds: string[]): Promise<Candidate[]> {
+  if (!hasNeo4j()) return [];
+  const result = await graphTransaction((tx) =>
+    tx.run(
+      `
+      CALL {
+        MATCH (s:Subject)-[:HAS_FACT]->(a:Fact {sourceId: $sourceId})
+        WHERE a.chunkId IN $chunkIds
+        MATCH (s)-[:HAS_FACT]->(b:Fact)
+        WHERE b.sourceId <> $sourceId
+          AND b.attributeKey = a.attributeKey
+          AND b.valueKey <> a.valueKey
+        RETURN s.label AS subject, a, b
+        UNION
+        MATCH (s:Subject)-[:HAS_FACT]->(a:Fact {sourceId: $sourceId})
+        WHERE a.chunkId IN $chunkIds AND a.topicKey IS NOT NULL
+        MATCH (b:Fact {topicKey: a.topicKey})
+        WHERE b.sourceId <> $sourceId AND b.valueKey <> a.valueKey
+        RETURN s.label AS subject, a, b
+      }
+      RETURN subject, a.attribute AS attribute,
+             a.value AS leftValue, a.chunkId AS leftChunkId,
+             b.value AS rightValue, b.chunkId AS rightChunkId, b.sourceId AS rightSourceId
+      ORDER BY subject, attribute, rightSourceId, rightValue, leftChunkId, rightChunkId
+      `,
+      { sourceId, chunkIds },
+    ),
   );
   const seen = new Set<string>();
   return result.records
@@ -66,6 +70,22 @@ async function findCandidates(sourceId: string): Promise<Candidate[]> {
       seen.add(key);
       return true;
     });
+}
+
+/**
+ * At most `max` pairs, one from every topic before a second from any: a topic
+ * with many different values must not push another topic's only pair out.
+ */
+export function spreadOverTopics(candidates: Candidate[], max: number) {
+  const topics = new Map<string, Candidate[]>();
+  for (const c of candidates) {
+    const topic = `${c.subject}|${c.attribute}`;
+    topics.set(topic, [...(topics.get(topic) ?? []), c]);
+  }
+  const lists = [...topics.values()];
+  const longest = Math.max(0, ...lists.map((list) => list.length));
+  const rounds = Array.from({ length: longest }, (_, round) => lists.flatMap((list) => list[round] ?? []));
+  return rounds.flat().slice(0, max);
 }
 
 const OPENING_CHARS = 300;
@@ -92,6 +112,7 @@ async function verify(
   sourceId: string,
 ) {
   const confirmed: Array<Candidate & { reason: string }> = [];
+  const unchecked: Candidate[] = [];
   for (let i = 0; i < candidates.length; i += VERIFY_BATCH) {
     const batch = candidates.slice(i, i + VERIFY_BATCH);
     // Each document once, with its opening lines: that is where scope is stated
@@ -146,20 +167,19 @@ ${listing}`;
       }
     } catch (error) {
       console.warn("Conflict verification failed for a batch:", error instanceof Error ? error.message : error);
+      unchecked.push(...batch);
     }
   }
-  return confirmed;
+  return { confirmed, unchecked };
 }
 
 /**
- * Recompute contradictions involving `sourceId`: in-chunk contradictions from
- * extraction plus cross-document ones found through the knowledge graph.
+ * Recompute the contradictions of the chunks just extracted: those stated inside
+ * one chunk, plus cross-document ones found through the knowledge graph. Flags of
+ * other chunks stay, and so does an earlier flag the LLM could not check again
+ * (quota, outage): no answer is not a "no".
  */
-export async function detectConflicts(sourceId: string, inChunk: InChunkConflict[] = []) {
-  await db
-    .delete(conflictFlags)
-    .where(or(eq(conflictFlags.leftSourceId, sourceId), eq(conflictFlags.rightSourceId, sourceId)));
-
+export async function detectConflicts(sourceId: string, inChunk: InChunkConflict[], chunkIds: string[]) {
   const rows: (typeof conflictFlags.$inferInsert)[] = inChunk.map((c) => ({
     leftSourceId: sourceId,
     rightSourceId: sourceId,
@@ -169,42 +189,65 @@ export async function detectConflicts(sourceId: string, inChunk: InChunkConflict
     rightText: c.right,
     reason: c.reason || null,
   }));
+  /** What this run replaces: flags on these chunks, and flags of the document that lost their chunk. */
+  const replaced = or(
+    inArray(conflictFlags.leftChunkId, chunkIds),
+    inArray(conflictFlags.rightChunkId, chunkIds),
+    and(eq(conflictFlags.leftSourceId, sourceId), isNull(conflictFlags.leftChunkId)),
+    and(eq(conflictFlags.rightSourceId, sourceId), isNull(conflictFlags.rightChunkId)),
+  );
 
-  let candidates = await findCandidates(sourceId);
+  let candidates = await findCandidates(sourceId, chunkIds);
+  let unchecked: Candidate[] = [];
   // Titles tell the verifier each side's scope (which branch, which year).
   const titles = new Map<string, string>();
   if (candidates.length) {
-    const [own] = await db.select({ title: sources.title }).from(sources).where(eq(sources.id, sourceId));
-    if (own) titles.set(sourceId, own.title);
-  }
-  if (candidates.length) {
-    // Only compare against documents that still exist and finished processing.
+    // Only compare against documents that still exist and whose graph is complete.
+    // "graph_ready" counts: of two documents processed at the same time neither is
+    // "completed" yet when the other one looks, and the conflict would be missed.
     const liveRows = await db
       .select({ id: sources.id, title: sources.title })
       .from(sources)
       .where(
         and(
           inArray(sources.id, [...new Set(candidates.map((c) => c.rightSourceId))]),
-          eq(sources.status, "completed"),
+          inArray(sources.status, ["graph_ready", "completed"]),
         ),
       );
     const live = new Set(liveRows.map((row) => row.id));
-    candidates = candidates.filter((c) => live.has(c.rightSourceId));
+    const found = candidates.filter((c) => live.has(c.rightSourceId));
+    candidates = spreadOverTopics(found, MAX_CANDIDATES);
+    if (found.length > candidates.length) {
+      console.warn(`[${sourceId}] Checking ${candidates.length} of ${found.length} possible contradictions`);
+    }
+    const [own] = await db.select({ title: sources.title }).from(sources).where(eq(sources.id, sourceId));
+    if (own) titles.set(sourceId, own.title);
     liveRows.forEach((row) => titles.set(row.id, row.title));
   }
 
   if (candidates.length) {
-    const chunkIds = [...new Set(candidates.flatMap((c) => [c.leftChunkId, c.rightChunkId]))];
+    const candidateChunks = [...new Set(candidates.flatMap((c) => [c.leftChunkId, c.rightChunkId]))];
     const chunks = await db
       .select({ id: documentChunks.id, content: documentChunks.content })
       .from(documentChunks)
-      .where(inArray(documentChunks.id, chunkIds));
+      .where(inArray(documentChunks.id, candidateChunks));
     const context = new Map(chunks.map((c) => [c.id, c.content.slice(0, CONTEXT_CHARS).replace(/\s+/g, " ")]));
     const existing = new Set(chunks.map((c) => c.id));
 
-    const confirmed = hasGemini()
-      ? await verify(candidates, context, await describeDocuments(titles), sourceId)
-      : candidates.map((c) => ({ ...c, reason: "Giá trị khác nhau (chưa được LLM xác nhận)" }));
+    let confirmed = candidates.map((c) => ({ ...c, reason: "Giá trị khác nhau (chưa được LLM xác nhận)" }));
+    if (hasGemini()) {
+      ({ confirmed, unchecked } = await verify(candidates, context, await describeDocuments(titles), sourceId));
+    }
+    if (unchecked.length) {
+      const before = await db.select().from(conflictFlags).where(replaced);
+      const reasons = new Map(before.map((flag) => [conflictKey(flag), flag.reason ?? "Giá trị khác nhau"]));
+      for (const c of unchecked) {
+        const reason = reasons.get(
+          conflictKey({ leftSourceId: sourceId, rightSourceId: c.rightSourceId, leftText: c.leftValue, rightText: c.rightValue }),
+        );
+        if (reason) confirmed.push({ ...c, reason });
+      }
+    }
 
     for (const c of confirmed) {
       rows.push({
@@ -220,21 +263,32 @@ export async function detectConflicts(sourceId: string, inChunk: InChunkConflict
       });
     }
 
-    const neo = getNeo4j();
-    if (neo && confirmed.length) {
-      await neo.executeQuery(
-        `
-        UNWIND $rows AS row
-        MATCH (a:Fact {chunkId: row.leftChunkId, value: row.leftValue})
-        MATCH (b:Fact {chunkId: row.rightChunkId, value: row.rightValue})
-        MERGE (a)-[r:CONFLICTS_WITH]->(b)
-        SET r.reason = row.reason
-        `,
-        { rows: confirmed },
+    if (confirmed.length) {
+      await graphTransaction((tx) =>
+        tx.run(
+          `
+          UNWIND $rows AS row
+          MATCH (a:Fact {chunkId: row.leftChunkId, value: row.leftValue})
+          MATCH (b:Fact {chunkId: row.rightChunkId, value: row.rightValue})
+          MERGE (a)-[r:CONFLICTS_WITH]->(b)
+          SET r.reason = row.reason
+          `,
+          { rows: confirmed },
+        ),
       );
     }
   }
 
-  if (rows.length) await db.insert(conflictFlags).values(rows);
-  return { inChunk: inChunk.length, crossDocument: rows.length - inChunk.length, candidates: candidates.length };
+  await db.transaction(async (tx) => {
+    // One document at a time: two versions processed together would each record the same pair.
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('conflict_flags'))`);
+    await tx.delete(conflictFlags).where(replaced);
+    if (rows.length) await tx.insert(conflictFlags).values(rows);
+  });
+  return {
+    inChunk: inChunk.length,
+    crossDocument: rows.length - inChunk.length,
+    candidates: candidates.length,
+    unchecked: unchecked.length,
+  };
 }

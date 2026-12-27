@@ -7,9 +7,10 @@ type LogRow = typeof processingLogs.$inferInsert;
 /**
  * Step logs are written without holding up the pipeline: each insert is a
  * full round trip to the database (~250 ms on the hosted DB), eight per document.
+ * Await it only where the row must be there before the next step; it never rejects.
  */
-function writeLog(row: LogRow) {
-  void db
+export function writeLog(row: LogRow) {
+  return db
     .insert(processingLogs)
     .values(row)
     .catch((error: unknown) => console.warn("Could not write processing log:", error));
@@ -28,12 +29,12 @@ export async function timedStep<T>(
     const result = await fn();
     const durationMs = Math.round(performance.now() - started);
     console.timeEnd(label);
-    writeLog({ sourceId, step, durationMs, ok: true, detail: extra ?? null });
+    void writeLog({ sourceId, step, durationMs, ok: true, detail: extra ?? null });
     return result;
   } catch (error) {
     const durationMs = Math.round(performance.now() - started);
     console.timeEnd(label);
-    writeLog({
+    void writeLog({
       sourceId,
       step,
       durationMs,

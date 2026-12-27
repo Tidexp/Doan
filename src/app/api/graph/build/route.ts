@@ -16,7 +16,9 @@ export async function GET() {
     .limit(1);
   // A run left "running" for over an hour died with its worker.
   const stale = build?.status === "running" && Date.now() - new Date(build.startedAt).getTime() > 3_600_000;
-  return NextResponse.json({ build: build ? { ...build, status: stale ? "failed" : build.status, error: stale ? "Bị gián đoạn" : build.error } : null });
+  // The reason names servers and settings: for administrators only.
+  const error = session.user.role !== "admin" ? null : stale ? "Bị gián đoạn" : (build?.error ?? null);
+  return NextResponse.json({ build: build ? { ...build, status: stale ? "failed" : build.status, error } : null });
 }
 
 /** Admins: queue a rebuild of communities and reports for the worker. */

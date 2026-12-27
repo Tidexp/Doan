@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { and, desc, eq, exists, or, sql } from "drizzle-orm";
+import { and, desc, eq, exists, inArray, or, sql } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -8,6 +8,7 @@ import { canAccessSource } from "@/lib/auth/permissions";
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
 import { departments, sourcePermissions, sources, users } from "@/lib/db/schema";
+import { graphStates } from "@/lib/graph/document-state";
 import { enqueueDocumentJob } from "@/lib/queue/queues";
 
 export const runtime = "nodejs";
@@ -46,7 +47,7 @@ export async function GET() {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const [rows, departmentRows] = await Promise.all([
+  const [rows, departmentRows, graph] = await Promise.all([
     db
       .select({
         id: sources.id,
@@ -92,18 +93,26 @@ export async function GET() {
             ),
       )
       .orderBy(desc(sources.createdAt)),
+    // The departments this user may upload into (see POST).
     db
       .select({ id: departments.id, name: departments.name })
-      .from(departments),
+      .from(departments)
+      .where(
+        session.user.role === "admin"
+          ? undefined
+          : inArray(departments.id, session.user.departmentId ? [session.user.departmentId] : []),
+      ),
+    graphStates(),
   ]);
 
   return NextResponse.json({
-    sources: rows,
+    sources: rows.map((row) => ({ ...row, graphState: graph.get(row.id) ?? null })),
     departments: departmentRows,
     user: {
       id: session.user.id,
       role: session.user.role,
       name: session.user.name ?? "",
+      departmentId: session.user.departmentId,
     },
   });
 }
@@ -123,14 +132,29 @@ export async function POST(request: Request) {
 
   const form = await request.formData();
   const file = form.get("file");
-  const departmentId = String(form.get("departmentId") ?? "");
+  const departmentId = String(form.get("departmentId") ?? "").trim() || session.user.departmentId;
   const extraDepartments = String(form.get("extraDepartmentIds") ?? "")
     .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
+    .map((s) => s.trim());
 
   if (!(file instanceof File)) {
     return NextResponse.json({ error: "Missing file" }, { status: 400 });
+  }
+
+  // The departments that will read the document. Checked before the file is stored.
+  const departmentIds = [...new Set([departmentId, ...extraDepartments].filter((id): id is string => Boolean(id)))];
+  if (session.user.role !== "admin" && departmentIds.some((id) => id !== session.user.departmentId)) {
+    return NextResponse.json(
+      { error: "Bạn chỉ có thể tải tài liệu lên cho phòng ban của mình." },
+      { status: 403 },
+    );
+  }
+  const known = await db
+    .select({ id: departments.id })
+    .from(departments)
+    .where(inArray(sql`${departments.id}::text`, departmentIds));
+  if (known.length < departmentIds.length) {
+    return NextResponse.json({ error: "Phòng ban không tồn tại." }, { status: 400 });
   }
 
   const maxBytes = env().MAX_UPLOAD_MB * 1024 * 1024;
@@ -195,19 +219,14 @@ export async function POST(request: Request) {
       mimeType: kind.mimeType,
       contentHash,
       uploadedBy: session.user.id,
-      departmentId: departmentId || session.user.departmentId,
+      departmentId,
       status: "queued",
     })
     .returning();
 
-  const permDeptIds = [
-    ...new Set(
-      [source.departmentId, ...extraDepartments].filter(Boolean) as string[],
-    ),
-  ];
-  if (permDeptIds.length) {
+  if (departmentIds.length) {
     await db.insert(sourcePermissions).values(
-      permDeptIds.map((deptId) => ({
+      departmentIds.map((deptId) => ({
         sourceId: source.id,
         departmentId: deptId,
       })),

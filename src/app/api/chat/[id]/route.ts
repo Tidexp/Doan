@@ -62,7 +62,7 @@ export async function PATCH(
       { status: 404 },
     );
   }
-  const parsed = conversationUpdateSchema.safeParse(await request.json());
+  const parsed = conversationUpdateSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid conversation update" },

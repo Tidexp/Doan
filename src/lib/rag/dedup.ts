@@ -1,4 +1,4 @@
-import { sql } from "drizzle-orm";
+import { eq, or, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { duplicateFlags } from "@/lib/db/schema";
 import { markDuplicateRelation } from "@/lib/graph/queries";
@@ -60,16 +60,24 @@ export async function flagNearDuplicates(sourceId: string) {
   }>;
   const rows = candidates.filter((row) => sameContent(row.left_content, row.right_content));
 
-  if (rows.length === 0) return 0;
-  await db.insert(duplicateFlags).values(
-    rows.map((row) => ({
-      leftSourceId: sourceId,
-      rightSourceId: row.right_source_id,
-      leftChunkId: row.left_chunk_id,
-      rightChunkId: row.right_chunk_id,
-      similarity: Number(row.similarity),
-    })),
-  );
+  // Unchanged chunks keep their row, so the flags of the previous run are still here.
+  await db.transaction(async (tx) => {
+    // One document at a time: two copies processed together would each record the same pair.
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('duplicate_flags'))`);
+    await tx
+      .delete(duplicateFlags)
+      .where(or(eq(duplicateFlags.leftSourceId, sourceId), eq(duplicateFlags.rightSourceId, sourceId)));
+    if (rows.length === 0) return;
+    await tx.insert(duplicateFlags).values(
+      rows.map((row) => ({
+        leftSourceId: sourceId,
+        rightSourceId: row.right_source_id,
+        leftChunkId: row.left_chunk_id,
+        rightChunkId: row.right_chunk_id,
+        similarity: Number(row.similarity),
+      })),
+    );
+  });
   const related = [...new Set(rows.map((row) => row.right_source_id))];
   await Promise.all(related.map((otherId) => markDuplicateRelation(sourceId, otherId)));
   return rows.length;

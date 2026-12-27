@@ -48,7 +48,7 @@ export async function PATCH(
     );
   }
 
-  const parsed = updateSchema.safeParse(await request.json());
+  const parsed = updateSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid chunk update", details: parsed.error.flatten() },

@@ -23,7 +23,7 @@ export async function POST(request: Request) {
   const admin = await requireAdminApi();
   if (admin instanceof NextResponse) return admin;
 
-  const parsed = createUserSchema.safeParse(await request.json());
+  const parsed = createUserSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Dữ liệu không hợp lệ.", details: parsed.error.flatten() },

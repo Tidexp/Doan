@@ -20,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { useParams } from "next/navigation";
+import type { GraphState } from "@/lib/graph/document-state";
 import { chunkBody } from "@/lib/rag/chunk-text";
 
 type Detail = {
@@ -30,6 +31,7 @@ type Detail = {
     chunkCount: number | null;
     errorMessage: string | null;
   };
+  graphState: GraphState;
   canEdit: boolean;
   chunks: Array<{
     id: string;
@@ -556,6 +558,36 @@ export default function DocumentDetailPage() {
           <AlertCircle className="mt-0.5 shrink-0" size={17} />
           {data.source.errorMessage}
         </p>
+      ) : null}
+      {data.source.status === "completed" && data.graphState ? (
+        <div
+          role="status"
+          className="mb-6 flex flex-wrap items-center gap-3 rounded-xl border border-(--warning)/40 bg-(--warning-light) p-4 text-sm"
+        >
+          <AlertTriangle className="shrink-0 text-(--warning)" size={17} />
+          <div className="min-w-0 flex-1">
+            <p className="font-medium text-(--text)">
+              {data.graphState === "failed"
+                ? "Đồ thị tri thức của tài liệu này chưa được cập nhật."
+                : "Một phần tài liệu này chưa vào đồ thị tri thức hoặc chưa được kiểm tra mâu thuẫn."}
+            </p>
+            <p className="mt-0.5 text-xs text-(--muted)">
+              Tìm kiếm và hỏi đáp vẫn dùng được, nhưng quan hệ, mâu thuẫn và cộng đồng liên quan có thể thiếu hoặc đã cũ.
+              {data.canEdit ? "" : " Người tải lên hoặc quản trị viên có thể xử lý lại."}
+            </p>
+          </div>
+          {data.canEdit ? (
+            <button
+              type="button"
+              onClick={() => void reprocess()}
+              disabled={reprocessing}
+              className="inline-flex shrink-0 items-center gap-2 rounded-lg border border-(--line) bg-(--surface-elevated) px-3 py-2 text-xs font-medium text-(--ink) transition hover:border-(--accent) hover:text-(--accent) disabled:opacity-50"
+            >
+              <RefreshCw size={14} aria-hidden="true" className={reprocessing ? "animate-spin" : ""} />
+              Xử lý lại
+            </button>
+          ) : null}
+        </div>
       ) : null}
       {data.conflicts?.length || data.duplicates?.length ? (
         <section

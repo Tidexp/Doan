@@ -1,6 +1,7 @@
 import type { GenerateContentStreamResult } from "@google/generative-ai";
 import { answerModel } from "@/lib/llm/gemini";
 import { env, isLocalLLM } from "@/lib/env";
+import { normalizeCitations } from "./citation-marks";
 import type { RetrievedChunk } from "./retrieve";
 
 const MAX_GENERATION_ATTEMPTS = 3;
@@ -208,7 +209,7 @@ export async function generateAnswer(
   }
   const prompt = buildAnswerPrompt(question, chunks, history, graphContext);
   const result = await withModelFallback((model) => answerModel(model).generateContent(prompt));
-  const answer = result.response.text();
+  const answer = normalizeCitations(result.response.text(), chunks.length);
   return { answer, citations: buildCitations(answer, chunks) };
 }
 

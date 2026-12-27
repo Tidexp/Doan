@@ -1,15 +1,12 @@
-import { eq, sql } from "drizzle-orm";
+import { and, eq, notInArray, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { documentChunks, processingLogs, type ChunkMetadata } from "@/lib/db/schema";
-import { setSourceStatus, timedStep } from "@/lib/db/logger";
+import { documentChunks, type ChunkMetadata } from "@/lib/db/schema";
+import { setSourceStatus, timedStep, writeLog } from "@/lib/db/logger";
 import { env, hasGemini, hasNeo4j } from "@/lib/env";
-import { ensureGraphIndexes, getNeo4j } from "@/lib/graph/client";
-import {
-  deleteGraphBySourceId,
-  upsertGraphBatch,
-  type GraphPayload,
-} from "@/lib/graph/queries";
-import { detectConflicts, type InChunkConflict } from "@/lib/graph/cross-document-conflicts";
+import { ensureGraphIndexes, withGraph } from "@/lib/graph/client";
+import { GRAPH_STEP, type GraphOutcome } from "@/lib/graph/document-state";
+import { replaceSourceGraph, type GraphPayload } from "@/lib/graph/queries";
+import { detectConflicts } from "@/lib/graph/cross-document-conflicts";
 import { chunkDocument, hashContent, type TextChunk } from "./chunk";
 import { flagNearDuplicates } from "./dedup";
 import { currentEmbeddingModel, embedMany } from "./embeddings";
@@ -21,6 +18,8 @@ const INSERT_BATCH = 100;
 const EMBED_UPDATE_BATCH = 40;
 
 type PreparedChunk = TextChunk & {
+  /** Row of the previous run with the same text; it is kept instead of replaced. */
+  id?: string;
   manuallyEdited?: boolean;
   originalHash?: string;
   embedding?: number[];
@@ -65,7 +64,9 @@ function sameRegion(edited: string, fresh: string) {
 }
 
 /**
- * Re-apply manual edits and reuse previous embeddings.
+ * Re-apply manual edits, keep the rows of unchanged chunks and reuse embeddings.
+ * - A chunk whose text did not change keeps its id: citations in old answers,
+ *   conflict flags and community reports all point at it.
  * - Edits are matched by the hash of the chunk they replaced, so a changed
  *   document never attaches an edit to the wrong chunk.
  * - Embeddings are reused when content is byte-identical and the embedding
@@ -75,6 +76,7 @@ function sameRegion(edited: string, fresh: string) {
 async function reconcileWithPrevious(sourceId: string, chunks: TextChunk[]) {
   const previous = await db
     .select({
+      id: documentChunks.id,
       content: documentChunks.content,
       metadata: documentChunks.metadata,
       embedding: documentChunks.embedding,
@@ -82,6 +84,9 @@ async function reconcileWithPrevious(sourceId: string, chunks: TextChunk[]) {
     .from(documentChunks)
     .where(eq(documentChunks.sourceId, sourceId));
 
+  // By the text itself: the same passage can occur more than once in a document.
+  const idsByContent = new Map<string, string[]>();
+  for (const row of previous) idsByContent.set(row.content, [...(idsByContent.get(row.content) ?? []), row.id]);
   const embeddingByHash = new Map<string, number[]>();
   const edits: (typeof previous)[number][] = [];
 
@@ -137,7 +142,11 @@ async function reconcileWithPrevious(sourceId: string, chunks: TextChunk[]) {
           manuallyEdited: true,
         }
       : chunk;
-    return { ...base, embedding: embeddingByHash.get(base.contentHash) };
+    return {
+      ...base,
+      id: idsByContent.get(base.content)?.shift(),
+      embedding: embeddingByHash.get(base.contentHash),
+    };
   });
   const restoredEdits = editFor.size;
 
@@ -186,7 +195,10 @@ export async function processSource(sourceId: string) {
       "insert_chunks",
       () =>
         db.transaction(async (tx) => {
-          await tx.delete(documentChunks).where(eq(documentChunks.sourceId, sourceId));
+          const kept = prepared.flatMap((chunk) => chunk.id ?? []);
+          await tx
+            .delete(documentChunks)
+            .where(and(eq(documentChunks.sourceId, sourceId), kept.length ? notInArray(documentChunks.id, kept) : undefined));
           const ids: { id: string; content: string; hasEmbedding: boolean }[] = [];
           for (let i = 0; i < prepared.length; i += INSERT_BATCH) {
             const slice = prepared.slice(i, i + INSERT_BATCH);
@@ -194,12 +206,17 @@ export async function processSource(sourceId: string) {
               .insert(documentChunks)
               .values(
                 slice.map((chunk) => ({
+                  ...(chunk.id ? { id: chunk.id } : {}),
                   sourceId,
                   content: chunk.content,
                   embedding: chunk.embedding ?? null,
                   metadata: metadataFor(chunk),
                 })),
               )
+              .onConflictDoUpdate({
+                target: documentChunks.id,
+                set: { embedding: sql`excluded.embedding`, metadata: sql`excluded.metadata` },
+              })
               .returning({ id: documentChunks.id, content: documentChunks.content });
             rows.forEach((row, index) =>
               ids.push({ ...row, hasEmbedding: Boolean(slice[index].embedding) }),
@@ -220,31 +237,32 @@ export async function processSource(sourceId: string) {
 
     // Graph extraction only needs the chunk text, so its LLM calls start now and
     // run while the embeddings are computed (the two used to run one after the other).
-    let failedChunks = 0;
+    let failedChunkIds: string[] = [];
     const extractStats = { chunks: stored.length, requests: 0, failed: 0 };
-    const extraction = wantGraph
-      ? timedStep(
-          sourceId,
-          "extract_graph",
-          async () => {
-            const { results, requests } = await extractMany(stored.map((chunk) => chunk.content));
-            failedChunks = results.filter((r) => r === null).length;
-            Object.assign(extractStats, { requests, failed: failedChunks });
-            if (failedChunks) {
-              console.warn(`[${sourceId}] Graph extraction failed for ${failedChunks}/${stored.length} chunks`);
-            }
-            return results
-              .map((r, index) => (r ? { chunkId: stored[index].id, ...r } : null))
-              .filter(
-                (p): p is NonNullable<typeof p> =>
-                  Boolean(
-                    p && (p.entities.length || p.relations.length || p.conflicts.length || p.facts.length),
-                  ),
-              );
-          },
-          extractStats,
-        )
-      : null;
+    const extractGraph = () =>
+      timedStep(
+        sourceId,
+        "extract_graph",
+        async () => {
+          const { results, requests } = await extractMany(stored.map((chunk) => chunk.content));
+          failedChunkIds = stored.filter((_, index) => results[index] === null).map((chunk) => chunk.id);
+          Object.assign(extractStats, { requests, failed: failedChunkIds.length });
+          if (failedChunkIds.length) {
+            console.warn(`[${sourceId}] Graph extraction failed for ${failedChunkIds.length}/${stored.length} chunks`);
+          }
+          return results
+            .map((r, index) => (r ? { chunkId: stored[index].id, ...r } : null))
+            .filter(
+              (p): p is NonNullable<typeof p> =>
+                Boolean(
+                  p && (p.entities.length || p.relations.length || p.conflicts.length || p.facts.length),
+                ),
+            );
+        },
+        extractStats,
+      );
+    // Neo4j is asked first: while it is away, extraction would only burn LLM quota.
+    const extraction = wantGraph ? withGraph((neo) => neo.verifyConnectivity()).then(extractGraph) : null;
     // Handled below; this only keeps an early failure from being reported as unhandled.
     extraction?.catch(() => undefined);
 
@@ -272,47 +290,51 @@ export async function processSource(sourceId: string) {
       : Promise.resolve(0);
     dedup.catch(() => undefined);
 
-    if (hasNeo4j()) {
+    if (extraction) {
       // The graph only enriches retrieval: if Neo4j is unreachable the document
-      // is still searchable, so never fail the whole source over it.
+      // is still searchable, so never fail the whole source over it. The outcome
+      // is logged as one step, which is where the pages read "Đồ thị lỗi" from.
+      const started = performance.now();
+      const outcome: GraphOutcome = { chunks: stored.length };
       try {
-        await getNeo4j()!.verifyConnectivity();
-        let inChunkConflicts: InChunkConflict[] = [];
-        if (extraction) {
-          const payloads = await extraction;
-          if (failedChunks) {
-            await db.insert(processingLogs).values({
-              sourceId,
-              step: "extract_graph_incomplete",
-              durationMs: 0,
-              ok: false,
-              detail: { failedChunks, chunks: stored.length },
-            });
-          }
-
-          await timedStep(sourceId, "graph_write", async () => {
-            await ensureGraphIndexes();
-            // Chunk ids changed: drop the previous graph for this document first.
-            await deleteGraphBySourceId(sourceId);
-            await upsertGraphBatch(
-              payloads.map<GraphPayload>((payload) => ({ sourceId, ...payload })),
-            );
-          });
-          inChunkConflicts = payloads.flatMap((p) =>
-            p.conflicts.map((c) => ({ chunkId: p.chunkId, ...c })),
+        const payloads = await extraction;
+        if (failedChunkIds.length) outcome.failedChunks = failedChunkIds.length;
+        if (failedChunkIds.length === stored.length) throw new Error("No chunk could be extracted (LLM unavailable?)");
+        await timedStep(sourceId, "graph_write", async () => {
+          await ensureGraphIndexes();
+          await replaceSourceGraph(
+            sourceId,
+            payloads.map<GraphPayload>((payload) => ({ sourceId, ...payload })),
+            failedChunkIds,
           );
-        }
+        });
         await setSourceStatus(sourceId, "graph_ready");
 
         if (process.env.ENABLE_CROSS_DOCUMENT_CONFLICTS !== "false") {
-          await timedStep(sourceId, "detect_conflicts", () =>
-            detectConflicts(sourceId, inChunkConflicts),
+          const found: Record<string, number> = {};
+          await timedStep(
+            sourceId,
+            "detect_conflicts",
+            async () => {
+              const inChunk = payloads.flatMap((p) => p.conflicts.map((c) => ({ chunkId: p.chunkId, ...c })));
+              const read = stored.map((chunk) => chunk.id).filter((id) => !failedChunkIds.includes(id));
+              Object.assign(found, await detectConflicts(sourceId, inChunk, read));
+            },
+            found,
           );
+          if (found.unchecked) outcome.uncheckedConflicts = found.unchecked;
         }
       } catch (error) {
-        const reason = error instanceof Error ? error.message.split("\n")[0] : String(error);
-        console.warn(`[${sourceId}] Graph step skipped: ${reason}`);
+        outcome.error = error instanceof Error ? error.message.split("\n")[0] : String(error);
+        console.warn(`[${sourceId}] Graph step failed: ${outcome.error}`);
       }
+      await writeLog({
+        sourceId,
+        step: GRAPH_STEP,
+        durationMs: Math.round(performance.now() - started),
+        ok: !outcome.error,
+        detail: outcome,
+      });
     }
 
     await dedup;

@@ -25,7 +25,7 @@ export async function POST(request: Request) {
   const admin = await requireAdminApi();
   if (admin instanceof NextResponse) return admin;
 
-  const parsed = createDepartmentSchema.safeParse(await request.json());
+  const parsed = createDepartmentSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
     return NextResponse.json({ error: "Dữ liệu không hợp lệ." }, { status: 400 });
   }
