@@ -3,6 +3,8 @@
  *
  * What the graph and the community reports know must survive a deleted document,
  * a second run, an LLM that fails, a Neo4j that goes away and a build cut short.
+ * Nor may an LLM that agrees to everything merge two departments or put a figure
+ * into a report that the cited passage does not contain.
  *
  * Runs the real pipeline on empty throw-away databases; .env is not read:
  *   docker compose -f docker-compose.test.yml up -d --wait
@@ -23,7 +25,8 @@ import { generateDrizzleJson, generateMigration } from "drizzle-kit/api";
 import { asc, desc, eq, gte } from "drizzle-orm";
 import neo4j from "neo4j-driver";
 import postgres from "postgres";
-import { mergePairs } from "../src/lib/graph/merge-groups";
+import { allowedPairs, compatibleParts, mergePairs, whyDifferent } from "../src/lib/graph/merge-groups";
+import { figuresIn, versionWords, whyRejected, withoutUnsupported } from "../src/lib/graph/report-evidence";
 import { normalizeCitations } from "../src/lib/rag/citation-marks";
 
 const NEO4J_URI = process.env.TEST_NEO4J_URI ?? "bolt://127.0.0.1:17687";
@@ -51,9 +54,14 @@ async function test(name: string, run: () => unknown) {
 /* Stand-ins: a scripted LLM and a Neo4j connection that can be cut     */
 /* ------------------------------------------------------------------ */
 
+type ReportedDocument = { title: string; passages: { label: string; text: string }[] };
+type ReportedFinding = { summary: string; explanation: string; passages: string[] };
 const nothing: (prompt: string) => boolean = () => false;
-const llm = { refuses: nothing, extractions: 0, reports: 0 };
+const oneEach = (docs: ReportedDocument[]): ReportedFinding[] =>
+  docs.map(({ title, passages }) => ({ summary: `Nội dung của ${title}`, explanation: "Giải thích", passages: passages.map((p) => p.label) }));
+const llm = { refuses: nothing, findings: oneEach, summary: "Tóm tắt", extractions: 0, reports: 0, confirmations: 0 };
 const isReport = (prompt: string) => prompt.includes("BÁO CÁO CỘNG ĐỒNG");
+const isConfirmation = (prompt: string) => prompt.startsWith("Danh sách cặp tên thực thể");
 
 /** In the test documents [[name]] is an entity and {{subject|attribute|value}} a stated fact. */
 function extraction(text: string) {
@@ -68,13 +76,14 @@ function extraction(text: string) {
 function answer(prompt: string) {
   if (isReport(prompt)) {
     llm.reports += 1;
-    const docs = [...prompt.matchAll(/^(D\d+): (.+)$/gm)];
+    const lines = [...prompt.matchAll(/^\[(P\d+)\] \((.+?)\) (.+)$/gm)].map(([, label, title, text]) => ({ label, title, text }));
+    const docs = [...new Set(lines.map((line) => line.title))].map((title) => ({ title, passages: lines.filter((line) => line.title === title) }));
     const [, concept] = /Thực thể:\n- (.+?) \(/.exec(prompt) ?? [];
     return {
-      title: `Cộng đồng của ${docs.map(([, , title]) => title).join(" + ")}`,
-      summary: "Tóm tắt",
+      title: `Cộng đồng của ${docs.map(({ title }) => title).join(" + ")}`,
+      summary: llm.summary,
       rating: 5,
-      findings: docs.map(([, label, title]) => ({ summary: `Nội dung của ${title}`, explanation: "Giải thích", documents: [label] })),
+      findings: llm.findings(docs),
       entities: [{ name: concept, description: `Mô tả tổng hợp số ${llm.reports}` }],
     };
   }
@@ -83,7 +92,10 @@ function answer(prompt: string) {
       results: [...prompt.matchAll(/^#(\d+)$/gm)].map(([, i]) => ({ i: Number(i), same_scope: true, conflict: true, reason: "Khác nhau" })),
     };
   }
-  if (prompt.startsWith("Danh sách tên thực thể")) return { groups: [] };
+  if (isConfirmation(prompt)) {
+    llm.confirmations += 1;
+    return { same: [...prompt.matchAll(/^(\d+)\. "/gm)].map(([, n]) => Number(n)) };
+  }
   llm.extractions += 1;
   const chunks = [...prompt.matchAll(/<chunk i="(\d+)">\n([\s\S]*?)\n<\/chunk>/g)];
   if (chunks.length) return { chunks: chunks.map(([, i, text]) => ({ i: Number(i), ...extraction(text) })) };
@@ -154,15 +166,135 @@ const bonus = (months: number) => `{{thưởng Tết|mức tối thiểu|${month
 
 /* ------------------------------------------------------------------ */
 
+/** What a build of 28/12/2026 made of 273 names, all confirmed by the LLM: concept <- names folded into it. */
+const OLD_MERGES: Record<string, string[]> = {
+  "báo cáo phân tích nguyên nhân sự cố": ["báo cáo phân tích nguyên nhân", "báo cáo tai nạn", "báo cáo tiến độ", "báo cáo tổng hợp"],
+  "bảo hiểm sức khỏe": ["du lịch", "hiếu hỉ", "lương"],
+  "bộ phận kiểm soát nội bộ": ["cntt"],
+  "chi nhánh tp. hồ chí minh": ["chi nhánh hà nội", "chi nhánh đà nẵng", "chính sách chăm sóc khách hàng – chi nhánh hà nội", "chính sách chăm sóc khách hàng – chi nhánh tp. hồ chí minh"],
+  "chiến lược graph": ["ép chiến lược graph"],
+  "chiến lược hybrid": ["ép chiến lược hybrid"],
+  "chính sách bảo vệ dữ liệu": ["chính sách bảo mật thông tin"],
+  "chỉ vector (baseline)": ["chiến lược vector"],
+  "công ty cổ phần công nghệ an phát": ["an phát logistics", "an phát software", "công nghệ an phát", "công ty"],
+  "cổng thông tin nội bộ": ["cổng hỗ trợ"],
+  "docx lưu ký tự thoát markdown": ["docx"],
+  gemini: ["gemini api"],
+  "giám đốc": ["ban giám đốc", "ban giám đốc chi nhánh"],
+  "giám đốc chi nhánh đà nẵng": ["ban giám đốc chi nhánh đà nẵng", "giám đốc chi nhánh hà nội", "giám đốc chi nhánh tp. hồ chí minh"],
+  "gói mua sắm": ["hồ sơ mua sắm", "đề nghị mua sắm"],
+  "hybrid rag": ["kiến trúc truy hồi lai có tự động chọn chiến lược"],
+  "hệ thống quản trị nhân sự": [
+    "hệ thống", "hệ thống bảo mật", "hệ thống kiểm tra upload", "hệ thống lưu trữ tài liệu nội bộ", "hệ thống lưu vết", "hệ thống phần mềm",
+    "hệ thống truy hồi", "hệ thống trọng yếu", "hệ thống văn bản điện tử", "hệ thống web nội bộ", "hệ thống xử lý tài liệu", "hệ thống đo lường",
+  ],
+  "khảo sát hài lòng": ["khảo sát mức độ hài lòng", "khảo sát mức độ hài lòng của khách hàng"],
+  "máy chủ tệp": ["dev server"],
+  neo4j: ["neo4j aura"],
+  "nhà cung cấp": ["nhà cung cấp mới"],
+  "nhân sự thuê ngoài": ["cộng tác viên và nhân sự thuê ngoài"],
+  "nhật ký truy cập hệ thống": ["nhật ký hệ thống", "điều 5. nhật ký hệ thống"],
+  "npm run db:rag-upgrade": ["npm run bench:pipeline", "npm run db:push", "npm run eval:rag -- --modes=...", "npm run test:permissions"],
+  "nội quy lao động": ["nội quy lao động hiện hành", "nội quy lao động – ban hành năm 2024"],
+  "ocr cho pdf scan": ["ocr pdf scan"],
+  "phòng pháp chế": [
+    "phòng chăm sóc khách hàng", "phòng công nghệ thông tin", "phòng hành chính – nhân sự", "phòng kinh doanh", "phòng kiểm soát nội bộ", "phòng kế toán", "phòng mua hàng",
+  ],
+  "pipeline rag": ["rerank bằng llm"],
+  "quy chế nhân sự 2025 (cập nhật)": ["quy chế nhân sự 2024"],
+  "quy trình phê duyệt hợp đồng – chi nhánh tp. hồ chí minh": [
+    "quy chế lương thưởng – chi nhánh đà nẵng", "quy trình mua sắm – chi nhánh đà nẵng", "quy trình phê duyệt hợp đồng – chi nhánh hà nội",
+    "quy trình phê duyệt hợp đồng – chi nhánh đà nẵng", "quy định sử dụng email và dữ liệu – chi nhánh tp. hồ chí minh",
+  ],
+  "trưởng các đơn vị": ["next.js (typescript)", "trưởng đơn vị"],
+  tsvector: ["pgvector"],
+  "tổng giám đốc": ["tổng giám đốc công ty cổ phần công nghệ an phát"],
+  "upstash redis + bullmq": ["redis", "upstash"],
+  "đơn vị soạn thảo": ["đơn vị", "đơn vị liên quan", "đơn vị đầu mối", "đơn vị đề xuất"],
+};
+
 function pureTests() {
   return [
+    () =>
+      test("Gộp thực thể: trong 82 cặp từng bị gộp chỉ 5 cặp đúng là một, dù so mọi tên với nhau", () => {
+        const merges = Object.entries(OLD_MERGES).flatMap(([into, names]) => names.map((name) => [name, into]));
+        assert.equal(merges.length, 82);
+        const right = ["công nghệ an phát", "khảo sát mức độ hài lòng", "nội quy lao động hiện hành", "ocr pdf scan", "trưởng đơn vị"];
+        assert.deepEqual(merges.filter(([name, into]) => !whyDifferent(name, into)).map(([name]) => name).sort(), right);
+        const names = Object.entries(OLD_MERGES).flat(2);
+        const allowed = names.flatMap((a, i) => names.slice(i + 1).filter((b) => !whyDifferent(a, b)).map((b) => [a, b]));
+        assert.equal(allowed.length, right.length, JSON.stringify(allowed));
+        assert.deepEqual(allowedPairs(names).sort(), allowed.sort());
+        for (const [into, others] of Object.entries(OLD_MERGES)) {
+          const [main] = compatibleParts([into, ...others], (name) => (name === into ? 2 : 1));
+          assert.deepEqual(main.slice(1), others.filter((name) => right.includes(name)));
+        }
+      }),
+    () =>
+      test("Gộp thực thể: viết tắt, từ đệm và cách bỏ dấu thì được; khác nơi, năm, số, chức danh, loại văn bản thì không", () => {
+        const same = [
+          ["phòng CNTT", "Phòng Công nghệ thông tin"], ["BGĐ", "Ban Giám đốc"], ["Chủ tịch HĐQT", "Chủ tịch Hội đồng quản trị"],
+          ["Chi nhánh TP. HCM", "Chi nhánh TP. Hồ Chí Minh"], ["Phòng CSKH", "Phòng Chăm sóc khách hàng"], ["đào tạo & phát triển", "đào tạo và phát triển"],
+          ["Công ty TNHH MTV Hoà Bình", "Hòa Bình"], ["Quy Khen thuong", "Quỹ Khen thưởng"], ["Trưởng đơn vị", "Trưởng các đơn vị"],
+        ];
+        const different = [
+          ["Người lao động chi nhánh Hà Nội", "Người lao động"], ["nhân viên mới", "Nhân viên"], ["Nội quy lao động 2025", "Nội quy lao động"],
+          ["Quy chế công tác phí", "Quy định công tác phí"], ["Phó Giám đốc", "Giám đốc"], ["Tổng Giám đốc", "Giám đốc"], ["Ban Giám đốc", "Giám đốc"],
+          ["Trưởng phòng Kế toán", "Phòng Kế toán"], ["Phòng Kế toán", "Phòng Kiểm toán"], ["CNTT", "Phòng Công nghệ thông tin"],
+          ["Quyết định số 12/QĐ", "Quyết định số 15/QĐ"], ["Quy chế 2024", "Quy chế 2025"], ["Điều 1", "Điều 12"], ["sự cố mức 1", "sự cố mức 10"],
+          ["Loại II", "Loại III"], ["An Phát Software", "An Phát Logistics"], ["Công ty", "Công ty Cổ phần Công nghệ An Phát"],
+          ["Phòng Kế toán chi nhánh Hà Nội", "Phòng Kế toán chi nhánh Đà Nẵng"], ["nghỉ phép", "nghỉ phép năm"],
+          ["báo cáo quý", "báo cáo quỹ"], ["chi phí thuê", "chi phí thuế"], ["vé máy bay", "máy bay"], ["các", "những"],
+        ];
+        for (const [a, b] of same) assert.deepEqual([whyDifferent(b, a), allowedPairs([a, b])], [null, [[a, b]]], `${a} / ${b}`);
+        for (const [a, b] of different) assert.ok(whyDifferent(a, b) && whyDifferent(b, a), `${a} / ${b}`);
+      }),
+    () =>
+      test("Gộp thực thể: tên mập mờ không nối hai tên khác nhau, nhóm quá đông thì bỏ cả nhóm", () => {
+        const { pairs, refused } = mergePairs([["BGD", "Ban Giám đốc"], ["Bộ Giáo dục", "BGD"]], (name) => (name === "Ban Giám đốc" ? 2 : 1));
+        assert.deepEqual(pairs, [{ from: "BGD", into: "Ban Giám đốc" }]);
+        assert.deepEqual(refused.map((r) => r.names), [["Bộ Giáo dục", "Ban Giám đốc"]]);
+        const crowd = mergePairs([["a", "b", "c"], ["c", "d", "e"]], () => 1, () => null, 4);
+        assert.deepEqual([crowd.pairs, crowd.refused.map((r) => r.names.length)], [[], [5]]);
+      }),
     () =>
       test("Gộp thực thể: các nhóm chồng nhau thành một, không gộp vào khái niệm đã mất", () => {
         const weight = (key: string) => ({ a: 1, b: 5, c: 9, x: 2, y: 2 })[key] ?? 0;
         assert.deepEqual(
-          mergePairs([["a", "b"], ["b", "c"], ["y", "x"]], weight).sort((p, q) => p.from.localeCompare(q.from)),
+          mergePairs([["a", "b"], ["b", "c"], ["y", "x"]], weight, () => null).pairs.sort((p, q) => p.from.localeCompare(q.from)),
           [{ from: "a", into: "c" }, { from: "b", into: "c" }, { from: "x", into: "y" }],
         );
+      }),
+    () =>
+      test("Con số trong báo cáo: hiểu các cách viết, bắt được số không có trong đoạn được dẫn", () => {
+        const values = (text: string) => [...figuresIn(text).keys()];
+        assert.deepEqual(values("390 nghìn, 1.500.000 đồng, 2 tỷ, 0,5% và 99.9%"), [390_000, 1_500_000, 2_000_000_000, 0.5, 99.9]);
+        assert.deepEqual(values("đoạn P3, chi nhánh CT07, v2"), []);
+        const passage = { title: "Quy chế thưởng", content: "Mức thưởng tối thiểu 390.000 đồng, trả trước ngày 25/12/2025.", version: [] };
+        assert.equal(whyRejected("Thưởng 390 nghìn đồng trước ngày 25", [passage]), null);
+        assert.match(whyRejected("Thưởng 400 nghìn đồng", [passage])!, /400 nghìn không có trong đoạn/);
+        assert.match(whyRejected("Thưởng 390.000 đồng", [])!, /không dẫn đoạn nào/);
+        assert.equal(
+          withoutUnsupported("Áp dụng tại TP. Hồ Chí Minh. Có 7 đơn vị tham gia. Trả trong năm 2025.", [passage]),
+          "Áp dụng tại TP. Hồ Chí Minh. Trả trong năm 2025.",
+        );
+      }),
+    () =>
+      test("Con số trong báo cáo: của chi nhánh, công ty hay năm nào thì phải nói rõ", () => {
+        const [hanoi, saigon, logistics, old, recent, single] = [
+          "Quy định làm việc từ xa – Chi nhánh Hà Nội", "Quy định làm việc từ xa – Chi nhánh TP. Hồ Chí Minh (bản lưu)", "Sổ tay nhân viên – An Phát Logistics",
+          "Quy chế nhân sự 2024", "Quy chế nhân sự 2025 (cập nhật)", "Đồ án – bản cuối",
+        ];
+        const words = versionWords([hanoi, saigon, logistics, "Sổ tay nhân viên – An Phát Software", old, recent, single]);
+        assert.deepEqual([hanoi, saigon, logistics, old, recent, single].map((title) => words.get(title)!.join(" ")), ["hà nội", "hồ chí minh", "logistics", "2024", "2025", ""]);
+        const passage = (title: string, content: string) => ({ title, content, version: words.get(title)! });
+        const [three, two] = [passage(hanoi, "Tối đa 3 ngày mỗi tuần."), passage(logistics, "Tối đa 2 ngày mỗi tuần.")];
+        assert.equal(whyRejected("Làm việc từ xa: Hà Nội 3 ngày, An Phát Logistics 2 ngày", [three, two]), null);
+        assert.match(whyRejected("Chi nhánh Hà Nội cho làm việc từ xa 2 ngày", [three, two])!, /2 mà không nói đó là số của “logistics”/);
+        assert.match(whyRejected("Nhân viên được làm việc từ xa 3 ngày", [three])!, /“hà nội”/);
+        assert.equal(whyRejected("Nhân viên được làm việc từ xa 3 ngày", [three, passage(saigon, "Tối đa 3 ngày.")]), null, "nhiều nơi cùng quy định như nhau");
+        assert.equal(whyRejected("Tại thành phố Hồ Chí Minh là 5 ngày", [passage(saigon, "Tối đa 5 ngày.")]), null);
+        assert.equal(whyRejected("Hệ thống có 4 bước", [passage(single, "Gồm 4 bước.")]), null);
       }),
     () =>
       test("Trích dẫn viết sai kiểu được đưa về [#n], còn lại giữ nguyên", () => {
@@ -222,7 +354,8 @@ async function main() {
   const { ensureGraphIndexes } = await import("../src/lib/graph/client");
   const { spreadOverTopics } = await import("../src/lib/graph/cross-document-conflicts");
   const { communitiesView, entitiesView } = await import("../src/lib/graph/explore");
-  const { localGraphContext } = await import("../src/lib/graph/global-search");
+  const { evidenceOf, localGraphContext } = await import("../src/lib/graph/global-search");
+  const { plannedSplits, splitWrongMerges } = await import("../src/lib/graph/undo-merges");
   const { conflictFlags, documentChunks, graphBuilds, graphCommunities, sources } = schema;
 
   const setup = postgres(url.href, { max: 1, onnotice: () => undefined });
@@ -286,7 +419,9 @@ async function main() {
     await work();
     return llm.reports - before;
   }
-  const llmBack = () => void (llm.refuses = nothing);
+  const llmBack = () => void Object.assign(llm, { refuses: nothing, findings: oneEach, summary: "Tóm tắt" });
+  const conceptOf = async (sourceId: string) =>
+    Object.fromEntries((await knowledgeOf(sourceId)).map((row) => [row.label as string, row.concept as string]));
 
   /* ---------------- tests ---------------- */
 
@@ -330,6 +465,51 @@ async function main() {
     assert.equal(await reportsDuring(() => recordedBuild()), 0);
   });
 
+  await test("LLM đồng ý gộp tất cả: chỉ tên viết tắt được gộp, nhật ký ghi rõ; không còn cặp nào thì không hỏi", async () => {
+    assert.equal(llm.confirmations, 0, "chưa có cặp tên nào giống nhau để hỏi");
+    const names = ["Phòng CNTT", "Phòng Công nghệ thông tin", "Phòng Kế toán", "Phòng Pháp chế", "Báo cáo quý", "Báo cáo quỹ", "Quy chế 2024", "Quy chế 2025"];
+    const id = await upload("Sơ đồ tổ chức", `## Điều 1. Đơn vị\n\nCác đơn vị gồm ${names.map((name) => `[[${name}]]`).join(", ")}.\n`);
+    llm.refuses = isConfirmation;
+    await recordedBuild();
+    assert.equal(new Set(Object.values(await conceptOf(id))).size, names.length, "LLM hỏng thì không gộp gì");
+    assert.match((await lastRun()).log ?? "", /1 cặp tên có thể trùng, hỏi (\S+)[\s\S]*! \1 không trả lời được/);
+
+    llmBack();
+    await recordedBuild();
+    const concepts = await conceptOf(id);
+    assert.equal(concepts["Phòng CNTT"], concepts["Phòng Công nghệ thông tin"]);
+    assert.equal(new Set(Object.values(concepts)).size, names.length - 1);
+    const log = (await lastRun()).log ?? "";
+    assert.match(log, /\+ phòng công nghệ thông tin → phòng cntt|\+ phòng cntt → phòng công nghệ thông tin/);
+    assert.match(log, /− không gộp báo cáo quỹ \| báo cáo quý: “quý” khác “quỹ”/);
+    assert.equal(llm.confirmations, 1);
+    await recordedBuild();
+    assert.equal(llm.confirmations, 1, "không còn cặp nào để hỏi");
+
+    // An earlier build had folded them all into one. Each mention still knows its own name.
+    const before = await conceptOf(id);
+    const [into, ...others] = [...new Set(Object.values(before))];
+    await cypher(
+      `MATCH (into:Concept {key: $into}) UNWIND $others AS name
+       MATCH (old:Concept {key: name})<-[r:INSTANCE_OF]-(e:Entity) DELETE r MERGE (e)-[:INSTANCE_OF]->(into)
+       WITH DISTINCT into, old, name
+       CALL (into, old) { MATCH (a:Alias)-[r:ALIAS_OF]->(old) DELETE r MERGE (a)-[:ALIAS_OF]->(into) }
+       MERGE (alias:Alias {key: name}) MERGE (alias)-[:ALIAS_OF]->(into) DETACH DELETE old`,
+      { into, others },
+    );
+    const folded = await conceptOf(id);
+    assert.deepEqual([...new Set(Object.values(folded))], [into]);
+    const planned = (await plannedSplits()).flatMap((concept) => concept.split);
+    assert.equal(planned.length, others.length);
+    assert.deepEqual(await conceptOf(id), folded, "chỉ liệt kê thì không được ghi gì");
+    await splitWrongMerges();
+    assert.deepEqual(await conceptOf(id), before);
+    assert.deepEqual((await plannedSplits()).flatMap((concept) => concept.split), []);
+    assert.deepEqual(await cypher(`MATCH (c:Concept) WHERE NOT (c)<-[:INSTANCE_OF]-() RETURN c.key`), []);
+    await remove(id);
+    await recordedBuild();
+  });
+
   await test("Xử lý lại: giữ mã đoạn, cộng đồng, mô tả, tên gộp và mâu thuẫn", async () => {
     const [ids, known] = [await chunkIds(newer), await knowledgeOf(newer)];
     assert.ok(known.some((row) => (row.communities as string[]).length), "chưa có khái niệm nào thuộc cộng đồng");
@@ -352,6 +532,57 @@ async function main() {
     assert.equal((await knowledgeOf(docs.get("Nghỉ phép")!)).length, 6);
     assert.equal((await db.select().from(conflictFlags)).length, 1);
     assert.deepEqual(await knowledgeOf(docs.get("Mật khẩu")!), other);
+  });
+
+  await test("Báo cáo: bỏ phát hiện không dẫn đoạn hoặc nêu số không có trong đoạn được dẫn", async () => {
+    await recordedBuild();
+    await revise(docs.get("Mua sắm")!, "Mua sắm", "Hạn mức là 390.000 đồng.");
+    let right = "";
+    llm.summary = "Quy định về mua sắm. Có 7 phòng ban tham gia.";
+    llm.findings = ([{ passages }]) => {
+      const holds = passages.find((p) => p.text.includes("390.000"))!;
+      const other = passages.find((p) => p !== holds)!;
+      right = holds.text;
+      const finding = (summary: string, ...cited: string[]) => ({ summary, explanation: "Hạn mức là 390 nghìn đồng.", passages: cited });
+      return [
+        finding("Đúng đoạn", holds.label),
+        finding("Đúng một trong hai đoạn", other.label, holds.label),
+        finding("Sai đoạn", other.label),
+        finding("Không dẫn đoạn"),
+        finding("Đoạn không có thật", "P99"),
+        finding("Hạn mức 400.000 đồng", holds.label),
+      ];
+    };
+    const { communities } = await recordedBuild();
+    assert.deepEqual([communities.reportsWritten, communities.findingsDropped], [1, 4]);
+    const report = (await published()).reports.find((r) => r.title.includes("Mua sắm"))!;
+    assert.equal(report.summary, "Quy định về mua sắm.");
+    assert.deepEqual(report.findings.map((f) => [f.summary, f.chunkIds.length, f.sourceIds.length]), [["Đúng đoạn", 1, 1], ["Đúng một trong hai đoạn", 2, 2]]);
+    const [cited] = await db.select().from(documentChunks).where(eq(documentChunks.id, report.findings[0].chunkIds[0]));
+    assert.equal(cited.content.replace(/\s+/g, " "), right);
+    assert.match((await lastRun()).log ?? "", /bỏ phát hiện “Hạn mức 400\.000 đồng” nêu 400\.000 không có trong đoạn được dẫn/);
+
+    // Once another branch has its own version of the document, a figure needs the name of its branch.
+    const rename = (topic: string, title: string) => db.update(sources).set({ title }).where(eq(sources.id, docs.get(topic)!));
+    llm.findings = ([{ passages }]) => [{ summary: "Hạn mức của Chi nhánh Hà Nội", explanation: "Là 390.000 đồng.", passages: passages.map((p) => p.label) }];
+    await rename("Mua sắm", "Quy định Mua sắm – Chi nhánh Hà Nội");
+    assert.equal(await reportsDuring(() => recordedBuild()), 0, "mới có một bản thì chưa cần nói rõ");
+    await rename("Kho vận", "Quy định Mua sắm – Chi nhánh Đà Nẵng");
+    assert.equal(await reportsDuring(() => recordedBuild()), 1, "báo cáo cũ không nói 390.000 là của Hà Nội");
+    const renamed = (await published()).reports.find((r) => r.title.includes("Hà Nội"))!;
+    assert.deepEqual(renamed.findings.map((f) => f.summary), ["Hạn mức của Chi nhánh Hà Nội"]);
+    assert.equal(await reportsDuring(() => recordedBuild()), 0);
+    for (const topic of ["Mua sắm", "Kho vận"]) await rename(topic, `Quy định ${topic}`);
+
+    // Every point keeps a passage of its own, however many the first one cites.
+    const point = (...chunkIds: string[]) => ({ description: "", score: 1, findings: [{ summary: "", explanation: "", chunkIds, sourceIds: chunkIds }] });
+    const many = Array.from({ length: 30 }, (_, i) => `a${i}`);
+    const evidence = evidenceOf([point(...many), point("b"), point("a0", "c")]);
+    assert.deepEqual(evidence.slice(0, 4), ["a0", "b", "a1", "c"]);
+    assert.ok(evidence.length < many.length);
+    llmBack();
+    await revise(docs.get("Mua sắm")!, "Mua sắm", "");
+    await recordedBuild();
   });
 
   await test("LLM hỏng khi xử lý lại: đồ thị cũ còn nguyên và tài liệu được đánh dấu", async () => {
@@ -464,6 +695,19 @@ async function main() {
     for (const view of [await communitiesView([newer]), await entitiesView([newer]), context]) {
       assert.doesNotMatch(JSON.stringify(view), /giám đốc|"Quy định Khen thưởng"|Quy định Khen thưởng \+/);
     }
+
+    // No finding cites the document they cannot read, but the title was written from it as well.
+    llm.findings = (reported) => oneEach(reported.filter(({ title }) => !title.includes("giám đốc")));
+    await revise(secret, "Khen thưởng", "[[Lương tổng giám đốc]] [[Phụ cấp]]");
+    await recordedBuild();
+    const others = [docs.get("Khen thưởng")!, newer];
+    const report = (await published()).reports.find((r) => r.title.includes("Lương ban giám đốc"))!;
+    assert.deepEqual(new Set(report.findings.flatMap((f) => f.sourceIds)), new Set(others));
+    for (const view of [await communitiesView(others), await entitiesView(others)]) {
+      assert.doesNotMatch(JSON.stringify(view), /giám đốc/);
+      assert.match(JSON.stringify(view), /Khen thưởng/);
+    }
+    llmBack();
     await remove(secret);
     await recordedBuild();
   });

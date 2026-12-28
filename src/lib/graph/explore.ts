@@ -12,7 +12,7 @@
 import { asc, eq, inArray, sql } from "drizzle-orm";
 import neo4j from "neo4j-driver";
 import { db } from "@/lib/db";
-import { departments, documentChunks, sources } from "@/lib/db/schema";
+import { departments, documentChunks, sources, type CommunityFinding } from "@/lib/db/schema";
 import { hasNeo4j } from "@/lib/env";
 import { withGraph } from "@/lib/graph/client";
 import { listConflicts, listDuplicatePairs } from "@/lib/quality";
@@ -43,21 +43,24 @@ async function cypher<T = Record<string, unknown>>(query: string, params: Record
   });
 }
 
-type CommunityRow = { id: string; level: number; parent_id: string | null; title: string; summary: string; rating: number; size: number; findings: Array<{ summary: string; explanation: string; sourceIds: string[]; chunkIds: string[] }> };
+type CommunityRow = { id: string; level: number; parent_id: string | null; title: string; summary: string; rating: number; size: number; findings: CommunityFinding[]; source_ids: string[] };
 
 async function communityRows() {
   // Below level 0 are drafts of an unfinished build.
-  return (await db.execute(sql`SELECT id, level, parent_id, title, summary, rating, size, findings FROM graph_communities WHERE level >= 0`)) as unknown as CommunityRow[];
+  return (await db.execute(sql`SELECT id, level, parent_id, title, summary, rating, size, findings, source_ids FROM graph_communities WHERE level >= 0`)) as unknown as CommunityRow[];
 }
 
 /**
- * A report is written from every document behind its community. Findings are
- * shown one by one, to those who can read all documents a finding rests on; the
- * title and summary (`complete`) only to those who can read all of them.
+ * Findings are shown one by one, to those who can read all documents a finding
+ * rests on; the title and summary (`complete`) only to those who can read every
+ * document the report was written from, whether or not a finding cites it.
  */
 function readableReport(report: CommunityRow, allowed: Set<string>) {
   const findings = report.findings.filter((f) => f.sourceIds.length && f.sourceIds.every((s) => allowed.has(s)));
-  return { findings, complete: findings.length > 0 && findings.length === report.findings.length };
+  return {
+    findings,
+    complete: findings.length > 0 && findings.length === report.findings.length && report.source_ids.every((s) => allowed.has(s)),
+  };
 }
 
 /** Name for a community the viewer can read only in part: the concepts from their own documents. */

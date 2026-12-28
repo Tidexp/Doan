@@ -312,10 +312,10 @@ export const qualityReports = pgTable(
 export type CommunityFinding = {
   summary: string;
   explanation: string;
-  /** Documents the finding rests on (for access control and citations). */
-  sourceIds: string[];
-  /** One representative chunk per source, for citations. */
+  /** The passages the finding rests on: every figure it quotes is in one of them. */
   chunkIds: string[];
+  /** The document of each passage, in the same order (a document can occur more than once). */
+  sourceIds: string[];
 };
 
 /**
@@ -336,6 +336,7 @@ export const graphCommunities = pgTable(
     ratingExplanation: text("rating_explanation"),
     findings: jsonb("findings").$type<CommunityFinding[]>().notNull(),
     conceptKeys: jsonb("concept_keys").$type<string[]>().notNull(),
+    /** Every document the report was written from: title and summary are only for those who can read them all. */
     sourceIds: jsonb("source_ids").$type<string[]>().notNull(),
     size: integer("size").notNull(),
     /** Members + sources fingerprint: unchanged communities keep their report. */

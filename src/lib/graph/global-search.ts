@@ -8,12 +8,13 @@
  *               importance; avoid picking a community together with its parent
  *   2. map      batches of reports -> key points with a 0-100 relevance score,
  *               each pointing at the findings it comes from (parallel calls)
- *   3. reduce   best points -> <knowledge_graph> context; the documents the
+ *   3. reduce   best points -> <knowledge_graph> context; the passages the
  *               points rest on become the citable evidence ([#n])
  *
  * Access control: a finding is used only if the user may read every document
- * it rests on; a report's title and summary only if that holds for all of its
- * findings. Reports are cross-document, so this is what keeps them from leaking.
+ * it rests on; a report's title and summary only if they may read every document
+ * the report was written from. Reports are cross-document, so this is what keeps
+ * them from leaking.
  */
 import { sql } from "drizzle-orm";
 import { db } from "@/lib/db";
@@ -32,6 +33,7 @@ type CommunityRow = {
   summary: string;
   rating: number;
   findings: CommunityFinding[];
+  source_ids: string[];
 };
 
 type Usable = CommunityRow & { usableFindings: CommunityFinding[] };
@@ -39,13 +41,15 @@ type Usable = CommunityRow & { usableFindings: CommunityFinding[] };
 const MAP_BATCH = 4;
 const MAX_REPORTS = 16;
 const MAX_POINTS = 18;
+/** Passages behind the points: enough for each point to keep one of its own. */
+const MAX_EVIDENCE = MAX_POINTS;
 
 let cache: { at: number; rows: CommunityRow[] } | null = null;
 
 async function communities() {
   if (cache && Date.now() - cache.at < 60_000) return cache.rows;
   const rows = (await db.execute(sql`
-    SELECT id, level, parent_id, title, summary, rating, findings FROM graph_communities WHERE level >= 0
+    SELECT id, level, parent_id, title, summary, rating, findings, source_ids FROM graph_communities WHERE level >= 0
   `)) as unknown as CommunityRow[];
   cache = { at: Date.now(), rows };
   return rows;
@@ -63,7 +67,7 @@ function usableFor(rows: CommunityRow[], allowed: Set<string>): Usable[] {
   return rows
     .map((r) => {
       const usableFindings = r.findings.filter((f) => f.sourceIds.length > 0 && f.sourceIds.every((s) => allowed.has(s)));
-      if (usableFindings.length === r.findings.length) return { ...r, usableFindings };
+      if (usableFindings.length === r.findings.length && r.source_ids.every((s) => allowed.has(s))) return { ...r, usableFindings };
       // Read in part: named after what this user may see.
       return { ...r, usableFindings, title: usableFindings[0]?.summary ?? "", summary: "" };
     })
@@ -158,8 +162,21 @@ ${listing}`;
   }
 }
 
+/** The passages behind the points, best point first; they take turns, so that none is left without. */
+export function evidenceOf(points: Point[]) {
+  const wanted = points.map((p) => {
+    const longest = Math.max(...p.findings.map((f) => f.chunkIds.length));
+    return Array.from({ length: longest }, (_, i) => p.findings.map((f) => f.chunkIds[i])).flat().filter(Boolean);
+  });
+  const picked = new Set<string>();
+  for (let turn = 0; wanted.some((ids) => turn < ids.length); turn++) {
+    for (const ids of wanted) if (ids[turn] && picked.size < MAX_EVIDENCE) picked.add(ids[turn]);
+  }
+  return [...picked];
+}
+
 export type GlobalResult = {
-  /** Evidence chunks (one per cited document), numbered [#n] in order. */
+  /** Evidence passages, numbered [#n] in order. */
   chunks: RetrievedChunk[];
   /** Key points for the prompt's <knowledge_graph> block, with [#n] references. */
   graphContext: string;
@@ -180,27 +197,18 @@ export async function globalSearch(question: string, allowedSourceIds: string[],
     .slice(0, MAX_POINTS);
   if (points.length === 0) return null;
 
-  // Documents behind the points, in order of first use, become the citable evidence.
-  const chunkOrder: string[] = [];
-  for (const p of points) {
-    for (const f of p.findings) {
-      for (const c of f.chunkIds) if (c && !chunkOrder.includes(c)) chunkOrder.push(c);
-    }
-  }
-  const global = (await getChunksByIds(chunkOrder.slice(0, 10))).filter((c) => allowed.has(c.sourceId));
+  const chunkOrder = evidenceOf(points);
+  const global = (await getChunksByIds(chunkOrder)).filter((c) => allowed.has(c.sourceId));
   global.sort((a, b) => chunkOrder.indexOf(a.chunkId) - chunkOrder.indexOf(b.chunkId));
   // DRIFT-style grounding: the global points give the overall picture; a local
   // search on the same question adds the concrete passages they summarise.
   const local = await localEvidence(question, allowedSourceIds, new Set(global.map((c) => c.chunkId)));
   const chunks = [...global, ...local];
-  // First (representative) chunk of each document carries its reference number.
-  const refOf = new Map<string, number>();
-  chunks.forEach((c, i) => {
-    if (!refOf.has(c.sourceId)) refOf.set(c.sourceId, i + 1);
-  });
+  // A point refers to its own passages, not to just any passage of the same document.
+  const refOf = new Map(chunks.map((c, i) => [c.chunkId, i + 1]));
   const graphContext = points
     .map((p) => {
-      const refs = [...new Set(p.findings.flatMap((f) => f.sourceIds).map((s) => refOf.get(s)).filter((n): n is number => Boolean(n)))];
+      const refs = [...new Set(p.findings.flatMap((f) => f.chunkIds).map((id) => refOf.get(id)).filter((n): n is number => Boolean(n)))];
       return `- (${p.score}) ${p.description}${refs.length ? ` ${refs.map((n) => `[#${n}]`).join("")}` : ""}`;
     })
     .join("\n");

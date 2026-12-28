@@ -1,7 +1,7 @@
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import { env, isLocalLLM } from "@/lib/env";
 import { localChatModel, localEmbeddingModel } from "@/lib/llm/local";
-import { pooled } from "@/lib/llm/limit";
+import { paced, pooled } from "@/lib/llm/limit";
 
 type GeminiModel = ReturnType<GoogleGenerativeAI["getGenerativeModel"]>;
 
@@ -38,17 +38,7 @@ export function extractModel(
     }) as unknown as GeminiModel;
   }
   const config = env();
-  const build = (name: string) =>
-    gemini().getGenerativeModel(
-      {
-        model: name,
-        generationConfig: {
-          temperature: 0.1,
-          responseMimeType: "application/json",
-        },
-      },
-      timeoutMs ? { timeout: timeoutMs } : undefined,
-    );
+  const build = (name: string) => jsonModel(name, timeoutMs);
   const model = build(config.GEMINI_EXTRACT_MODEL);
   // Background work spreads over the pool of free models (each has its own quota);
   // interactive steps stay on the main model and only wait as long as their timeout.
@@ -60,6 +50,35 @@ export function extractModel(
           build(name).generateContent(request),
         );
   return model;
+}
+
+function jsonModel(name: string, timeoutMs?: number, temperature = 0.1) {
+  return gemini().getGenerativeModel(
+    { model: name, generationConfig: { temperature, responseMimeType: "application/json" } },
+    timeoutMs ? { timeout: timeoutMs } : undefined,
+  );
+}
+
+/**
+ * The model that decides which names are the same entity. Always this one: when it
+ * fails the step is skipped, since another model would draw the line elsewhere.
+ */
+export function resolveModel(timeoutMs: number) {
+  const { LOCAL_CHAT_MODEL, LOCAL_EXTRACT_MODEL, GEMINI_RESOLVE_MODEL, GEMINI_EXTRACT_RPM } = env();
+  if (isLocalLLM()) {
+    const model = LOCAL_EXTRACT_MODEL ?? LOCAL_CHAT_MODEL;
+    const local = localChatModel({ model, temperature: 0, json: true, timeoutMs });
+    return { name: model, ask: async (prompt: string) => (await local.generateContent(prompt)).response.text() };
+  }
+  return {
+    name: GEMINI_RESOLVE_MODEL,
+    ask: async (prompt: string) => {
+      const result = await paced(GEMINI_RESOLVE_MODEL, { rpm: GEMINI_EXTRACT_RPM, attempts: 4 }, () =>
+        jsonModel(GEMINI_RESOLVE_MODEL, timeoutMs, 0).generateContent(prompt),
+      );
+      return result.response.text();
+    },
+  };
 }
 
 /** Interchangeable JSON-capable models for background extraction (GEMINI_BACKGROUND_MODELS). */

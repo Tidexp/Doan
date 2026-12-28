@@ -37,6 +37,11 @@ const envSchema = z.object({
    * flash-lite models multiplies throughput. Default: GEMINI_EXTRACT_MODEL alone.
    */
   GEMINI_BACKGROUND_MODELS: z.string().optional(),
+  /**
+   * The one model that confirms two names are the same entity. Never the pool:
+   * gemini-2.5-flash-lite folded 55 of 244 names, the other models 2 to 8.
+   */
+  GEMINI_RESOLVE_MODEL: z.string().default("gemini-3.5-flash-lite"),
   /** Embedding inputs per minute in this process (0 = no limit; free tier: 100, each text in a batch counts). */
   GEMINI_EMBED_RPM: z.coerce.number().default(0),
   /** Characters of chunk text sent per extraction request (several chunks per call). */

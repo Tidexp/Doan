@@ -116,15 +116,16 @@ export default function GraphClient({ role, initialView, initialDocument }: { ro
   const selectedCommunity = selected?.node && view === "communities" ? communities.find((c) => c.id === selected.node!.id) : undefined;
   const titleOf = useCallback((id: string) => documents.find((d) => d.id === id)?.title ?? "Tài liệu", [documents]);
 
-  function openFinding(c: CommunityInfo, f: Finding) {
+  /** Open one of the passages a finding rests on; the others are the panel's tabs. */
+  function openFinding(c: CommunityInfo, f: Finding, passage: number) {
     const refs: SourceRef[] = f.sourceIds.map((s, i) => ({
-      key: `${c.id}|${s}`,
-      label: `D${i + 1}`,
+      key: `${c.id}|${f.chunkIds[i] || s}`,
+      label: `Đ${i + 1}`,
       sourceId: s,
-      chunkId: f.chunkIds[i] ?? null,
+      chunkId: f.chunkIds[i] || null,
       title: titleOf(s),
     }));
-    if (refs.length) setPanel({ refs, active: refs[0] });
+    setPanel({ refs, active: refs[passage] });
   }
 
   function onNode(node: ForceNode) {
@@ -301,13 +302,13 @@ export default function GraphClient({ role, initialView, initialDocument }: { ro
                     <div className="mt-1.5 flex flex-wrap gap-1.5">
                       {f.sourceIds.map((s, j) => (
                         <button
-                          key={s}
+                          key={j}
                           type="button"
-                          onClick={() => openFinding(selectedCommunity, f)}
+                          onClick={() => openFinding(selectedCommunity, f, j)}
                           className="inline-flex max-w-72 items-center gap-1 truncate rounded-full border border-(--line) px-2 py-0.5 text-xs text-(--muted) hover:border-(--accent) hover:text-(--accent)"
                           title={titleOf(s)}
                         >
-                          <FileText size={11} /> D{j + 1} · {titleOf(s)}
+                          <FileText size={11} /> Đ{j + 1} · {titleOf(s)}
                         </button>
                       ))}
                     </div>
