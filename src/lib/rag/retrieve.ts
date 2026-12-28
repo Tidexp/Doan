@@ -1,9 +1,9 @@
-import { and, asc, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { documentChunks, sources } from "@/lib/db/schema";
 import { env, hasGemini } from "@/lib/env";
+import { Bm25Index, type KeywordDocument } from "./bm25";
 import { embedQuery } from "./embeddings";
-import { extractSearchTerms } from "./query-terms";
 
 export type RetrievedChunk = {
   chunkId: string;
@@ -14,7 +14,7 @@ export type RetrievedChunk = {
   score: number;
   /** Cosine similarity to the query, when a vector match happened. */
   similarity?: number;
-  /** True when the chunk matched the keyword search. */
+  /** True when the keyword search found enough of the question in the chunk. */
   lexicalHit?: boolean;
   heading?: string;
   headingPath?: string[];
@@ -26,6 +26,12 @@ export type RetrievedChunk = {
 };
 
 const RRF_K = 60;
+/**
+ * Share of the question a keyword hit must contain, rare words counting for more.
+ * Every question looks a little like some passage: for 20 questions that the
+ * documents do not answer, the best passage reached 0.21.
+ */
+const MIN_COVERAGE = 0.25;
 export const EMBEDDING_DIMS = 3072;
 
 /**
@@ -104,47 +110,85 @@ async function vectorSearch(query: string, allowedSourceIds: string[], limit: nu
   });
 }
 
-async function lexicalSearch(query: string, allowedSourceIds: string[], limit: number) {
-  const tsQuery = extractSearchTerms(query).tsQuery;
-  if (!tsQuery) return [];
-  const q = sql`to_tsquery('simple', immutable_unaccent(${tsQuery}))`;
-  const rank = sql<number>`ts_rank_cd(${documentChunks.searchVector}, ${q})`;
-  try {
+/**
+ * Changes with every passage or document added, edited or removed, by the web app
+ * or the worker: xmin is the transaction that wrote a row.
+ */
+async function contentVersion() {
+  const [row] = await db.execute<{ version: string }>(sql`
+    SELECT concat_ws('/',
+      (SELECT count(*) || ':' || coalesce(sum(xmin::text::bigint), 0) FROM ${documentChunks}),
+      (SELECT count(*) || ':' || coalesce(sum(xmin::text::bigint), 0) FROM ${sources})) AS version`);
+  return row.version;
+}
+
+/** Searchable documents as they were last read. */
+let readSources = new Map<string, { version: string; passages: KeywordDocument[] }>();
+
+/** Reads only the documents that changed since the last time: all of them take seconds over the internet. */
+async function loadKeywordIndex() {
+  const known = readSources;
+  const current = await db
+    .select({
+      id: sources.id,
+      version: sql<string>`concat_ws(':', ${sources}.xmin, count(*), sum(${documentChunks}.xmin::text::bigint))`,
+    })
+    .from(sources)
+    .innerJoin(documentChunks, eq(documentChunks.sourceId, sources.id))
+    .where(inArray(sources.status, [...SEARCHABLE_STATUSES]))
+    .groupBy(sources.id);
+  const next: typeof readSources = new Map(
+    current.map(({ id, version }) => {
+      const read = known.get(id);
+      return [id, read?.version === version ? read : { version, passages: [] }];
+    }),
+  );
+  const changed = current.map(({ id }) => id).filter((id) => next.get(id) !== known.get(id));
+  if (changed.length) {
     const rows = await db
-      .select({ ...chunkColumns, rank })
+      .select({ id: documentChunks.id, sourceId: documentChunks.sourceId, title: sources.title, content: documentChunks.content })
       .from(documentChunks)
       .innerJoin(sources, eq(sources.id, documentChunks.sourceId))
-      .where(and(searchableSource(allowedSourceIds), sql`${documentChunks.searchVector} @@ ${q}`))
-      .orderBy(desc(rank))
-      .limit(limit);
-    return rows.map((row) => toRetrieved(row, { lexicalHit: true }));
+      .where(inArray(documentChunks.sourceId, changed));
+    for (const { id, sourceId, title, content } of rows) {
+      next.get(sourceId)?.passages.push({ id, sourceId, text: `${title}\n${content}` });
+    }
+  }
+  readSources = next;
+  return new Bm25Index([...next.values()].flatMap(({ passages }) => passages));
+}
+
+let keywordIndex: { version: string; ready: Promise<Bm25Index> } | undefined;
+
+/** The version is read before the passages, so the index is never older than it says. */
+async function currentKeywordIndex() {
+  const version = await contentVersion();
+  if (keywordIndex?.version !== version) {
+    const loading = { version, ready: loadKeywordIndex() };
+    keywordIndex = loading;
+    loading.ready.catch(() => {
+      if (keywordIndex === loading) keywordIndex = undefined;
+    });
+  }
+  return keywordIndex.ready;
+}
+
+async function lexicalSearch(query: string, allowedSourceIds: string[], limit: number) {
+  try {
+    const index = await currentKeywordIndex();
+    const hits = index.search(query, new Set(allowedSourceIds), limit).filter((hit) => hit.coverage >= MIN_COVERAGE);
+    if (hits.length === 0) return [];
+    const rows = await db
+      .select(chunkColumns)
+      .from(documentChunks)
+      .innerJoin(sources, eq(sources.id, documentChunks.sourceId))
+      .where(and(searchableSource(allowedSourceIds), inArray(documentChunks.id, hits.map((hit) => hit.id))));
+    const byId = new Map(rows.map((row) => [row.chunkId, toRetrieved(row, { lexicalHit: true })]));
+    return hits.flatMap((hit) => byId.get(hit.id) ?? []);
   } catch (error) {
-    // Most likely the search_vector column is missing: run `npm run db:rag-upgrade`.
-    console.error("Lexical search failed:", error);
+    console.error("Keyword search failed:", error);
     return [];
   }
-}
-
-function fold(text: string) {
-  return text.normalize("NFD").replace(/\p{Diacritic}/gu, "").replace(/đ/gi, "d").toLowerCase();
-}
-
-/**
- * OR-style keyword search matches on any single word, so a lone common word
- * ("liên quan") must not pull in an unrelated chunk: require a multi-word phrase
- * or at least half of the query's content words.
- */
-function strongKeywordMatch(content: string, terms: ReturnType<typeof extractSearchTerms>) {
-  const tokens = fold(content).match(/[\p{L}\p{N}]+/gu) ?? [];
-  const words = new Set(tokens);
-  const folded = ` ${tokens.join(" ")} `;
-  const longPhrase = terms.phrases.some(
-    (phrase) => phrase.split(" ").length >= 3 && folded.includes(` ${fold(phrase)} `),
-  );
-  if (longPhrase) return true;
-  if (!terms.words.length) return false;
-  const covered = terms.words.filter((word) => words.has(fold(word))).length;
-  return covered / terms.words.length >= 0.5;
 }
 
 function wordShingles(text: string) {
@@ -163,19 +207,23 @@ function jaccard(a: Set<string>, b: Set<string>) {
   return shared / (a.size + b.size - shared);
 }
 
-/** Drop chunks that are near-copies of a higher-ranked chunk (overlap, duplicate files). */
+/**
+ * Drop chunks that nearly repeat a higher-ranked chunk of the same document
+ * (overlap). Not across documents: the clauses of two branches differ by one
+ * figure, and dropping one of them loses the branch that was asked about.
+ */
 export function dropNearDuplicates(chunks: RetrievedChunk[], threshold = 0.8) {
   const kept: { chunk: RetrievedChunk; shingles: Set<string> }[] = [];
   for (const chunk of chunks) {
     const shingles = wordShingles(chunk.content);
-    if (kept.some((other) => jaccard(other.shingles, shingles) >= threshold)) continue;
+    if (kept.some((other) => other.chunk.sourceId === chunk.sourceId && jaccard(other.shingles, shingles) >= threshold)) continue;
     kept.push({ chunk, shingles });
   }
   return kept.map((item) => item.chunk);
 }
 
 /**
- * Hybrid retrieval: vector (HNSW) + accent-insensitive keyword search,
+ * Hybrid retrieval: vector (HNSW) + accent-insensitive BM25 keyword search,
  * fused with Reciprocal Rank Fusion and filtered by a relevance floor.
  */
 export async function hybridSearch(
@@ -220,11 +268,8 @@ export async function hybridSearch(
   addRanked(lexicalHits);
 
   const minSimilarity = env().RAG_MIN_SIMILARITY;
-  const terms = extractSearchTerms(query);
   const relevant = [...fused.values()].filter(
-    (chunk) =>
-      (chunk.similarity ?? 0) >= minSimilarity ||
-      (chunk.lexicalHit && strongKeywordMatch(chunk.content, terms)),
+    (chunk) => chunk.lexicalHit || (chunk.similarity ?? 0) >= minSimilarity,
   );
 
   return dropNearDuplicates(relevant.sort((a, b) => b.score - a.score)).slice(0, limit);

@@ -65,7 +65,7 @@ Chỉ cần sửa một dòng `LLM_PROVIDER` trong file env tương ứng:
 
 - `LLM_PROVIDER=local`: dùng Ollama. Bản dev gọi Ollama của stack Docker qua `127.0.0.1:11434`.
 - `LLM_PROVIDER=gemini`: dùng Gemini, cần `GEMINI_API_KEY`; bật OCR cho PDF scan.
-- Sau khi đổi, vào **Quản trị → Model AI**: khung này cho biết bao nhiêu tài liệu còn vector của model cũ và có nút **"Xử lý lại N tài liệu"**. Từng tài liệu cũng có nút **"Xử lý lại"** ở góc phải tiêu đề trang chi tiết (admin hoặc người tải lên).
+- Sau khi đổi, vào **Quản trị → Model AI**: khung này cho biết bao nhiêu tài liệu còn vector của model cũ và có nút **"Xử lý lại N tài liệu"**. Nhanh hơn, và không trích xuất lại đồ thị: `npm run rag:reembed -- --apply` chỉ thay vector. Từng tài liệu cũng có nút **"Xử lý lại"** ở góc phải tiêu đề trang chi tiết (admin hoặc người tải lên).
 - Mỗi đoạn lưu tên model đã tạo vector (`embeddingModel`), nên khi xử lý lại, vector chỉ được dùng lại nếu cùng model; đổi model thì tạo mới toàn bộ. Các đoạn đã sửa tay vẫn được giữ.
 
 ## Chạy chế độ nội bộ mà không dùng Docker

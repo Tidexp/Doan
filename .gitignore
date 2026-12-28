@@ -46,6 +46,7 @@ next-env.d.ts
 
 # generated evaluation output
 /eval/results-*.json
+/eval/vectors.jsonl
 /eval/pipeline-*.csv
 /eval/ingest-*.json
 /eval/bench-corpus/

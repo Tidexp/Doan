@@ -248,7 +248,9 @@ def build(domain_key, scope_title, scope_text, scope_q, seed, overrides=None, fi
         body = body[0].upper() + body[1:]
         text = " ".join([fill(rng, 1), body, fill(rng, rng.randint(*filler))])
         articles.append((title, text))
-        facts.append({"clause": title, "question": question.format(scope=scope_q), "value": values[i],
+        # "4" alone is also in "Điều 4": a question expects the word after it as well.
+        stated = re.search(r"\{v\} \w+", sentence)[0].format(v=values[i]) if len(values[i]) == 1 else values[i]
+        facts.append({"clause": title, "question": question.format(scope=scope_q), "value": values[i], "stated": stated,
                       "type": "relational" if values[i] in UNITS else "factual", "index": i})
     articles.append(("Hiệu lực thi hành", f"Quy định này có hiệu lực kể từ ngày ký. {fill(rng, 2)}"))
     return f"{name} – {scope_title}", dept, articles, facts
@@ -324,7 +326,7 @@ def main():
             _, _, a, f = build(d, sub, f"công ty {sub}", f"sổ tay của {sub}", f"{d}:{sub}", filler=(4, 6))
             name = DOMAINS[d][0]
             arts += [(f"{name}: {h}", x) for h, x in a[1:-1]]
-            facts += f
+            facts += [dict(x, clause=f"{name}: {x['clause']}") for x in f]
         docs.append(dict(key=f"handbook:{sub}", title=f"Sổ tay nhân viên – {sub}", dept="hr", articles=arts, facts=facts,
                          intro=f"Sổ tay tổng hợp các quy định áp dụng tại {sub}, công ty con của {COMPANY}."))
 
@@ -356,14 +358,14 @@ def main():
         # 2 câu hỏi mỗi tài liệu (sổ tay: 6), ưu tiên trộn loại câu hỏi.
         k = 6 if d["key"].startswith("handbook") else 2
         for f in random.Random(d["key"]).sample(d["facts"], min(k, len(d["facts"]))):
-            questions.append(dict(question=f["question"], expectedSources=[d["title"]],
-                                  expectedText=[f["value"]], type=f["type"], wave=wave))
+            questions.append(dict(question=f["question"], expectedSources=[d["title"]], expectedClause=f["clause"],
+                                  expectedText=[f["stated"]], type=f["type"], wave=wave))
     # Thêm mọi sự kiện thay đổi giữa 2024/2025 làm câu hỏi "version".
     for c in truth["conflicts"]:
         year_doc = next(d for d in docs if d["title"] == c["right"])
         f = next(f for f in year_doc["facts"] if f["clause"] == c["clause"])
-        questions.append(dict(question=f["question"], expectedSources=[c["right"]], expectedText=[c["new"]],
-                              type="version", wave=next(m["wave"] for m in manifest if m["title"] == c["right"])))
+        questions.append(dict(question=f["question"], expectedSources=[c["right"]], expectedClause=f["clause"],
+                              expectedText=[f["stated"]], type="version", wave=next(m["wave"] for m in manifest if m["title"] == c["right"])))
 
     (OUT / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
     (ROOT / "eval" / "questions-bench.json").write_text(json.dumps(questions, ensure_ascii=False, indent=1), encoding="utf-8")

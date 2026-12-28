@@ -1,10 +1,11 @@
 /**
- * Regression tests for the knowledge graph: npm run test:graph
+ * Regression tests for the knowledge graph and for retrieval: npm run test:graph
  *
  * What the graph and the community reports know must survive a deleted document,
  * a second run, an LLM that fails, a Neo4j that goes away and a build cut short.
  * Nor may an LLM that agrees to everything merge two departments or put a figure
- * into a report that the cited passage does not contain.
+ * into a report that the cited passage does not contain. A search must see what
+ * was edited a moment ago, and only what the asker may read.
  *
  * Runs the real pipeline on empty throw-away databases; .env is not read:
  *   docker compose -f docker-compose.test.yml up -d --wait
@@ -22,12 +23,16 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { format } from "node:util";
 import { generateDrizzleJson, generateMigration } from "drizzle-kit/api";
-import { asc, desc, eq, gte } from "drizzle-orm";
+import { asc, desc, eq, gte, sql } from "drizzle-orm";
 import neo4j from "neo4j-driver";
 import postgres from "postgres";
 import { allowedPairs, compatibleParts, mergePairs, whyDifferent } from "../src/lib/graph/merge-groups";
 import { figuresIn, versionWords, whyRejected, withoutUnsupported } from "../src/lib/graph/report-evidence";
+import { firstToAnswer } from "../src/lib/llm/limit";
+import { Bm25Index } from "../src/lib/rag/bm25";
 import { normalizeCitations } from "../src/lib/rag/citation-marks";
+import { orderByGrade } from "../src/lib/rag/rerank";
+import { isExpected, states } from "./expected";
 
 const NEO4J_URI = process.env.TEST_NEO4J_URI ?? "bolt://127.0.0.1:17687";
 const NEO4J_PASSWORD = process.env.TEST_NEO4J_PASSWORD ?? "test-password";
@@ -59,7 +64,7 @@ type ReportedFinding = { summary: string; explanation: string; passages: string[
 const nothing: (prompt: string) => boolean = () => false;
 const oneEach = (docs: ReportedDocument[]): ReportedFinding[] =>
   docs.map(({ title, passages }) => ({ summary: `Nội dung của ${title}`, explanation: "Giải thích", passages: passages.map((p) => p.label) }));
-const llm = { refuses: nothing, findings: oneEach, summary: "Tóm tắt", extractions: 0, reports: 0, confirmations: 0 };
+const llm = { refuses: nothing, findings: oneEach, summary: "Tóm tắt", extractions: 0, reports: 0, confirmations: 0, embedded: [] as string[] };
 const isReport = (prompt: string) => prompt.includes("BÁO CÁO CỘNG ĐỒNG");
 const isConfirmation = (prompt: string) => prompt.startsWith("Danh sách cặp tên thực thể");
 
@@ -113,6 +118,7 @@ async function startLlm() {
     const send = (status: number, data: unknown) =>
       response.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(data));
     if (input) {
+      llm.embedded.push(...input);
       const embedding = (text: string) => [...createHash("sha256").update(text).digest()].map((byte) => byte / 128 - 1);
       return send(200, { data: input.map((text, index) => ({ index, embedding: embedding(text) })) });
     }
@@ -308,6 +314,68 @@ function pureTests() {
         ];
         for (const [raw, expected] of cases) assert.equal(normalizeCitations(raw, 4), expected);
       }),
+    () =>
+      test("BM25: từ hiếm nặng hơn từ có ở mọi nơi, gõ không dấu cũng thấy, chỉ tìm trong tài liệu được xem", () => {
+        const index = new Bm25Index(
+          [
+            ["hà nội", "Quy định công tác phí – Chi nhánh Hà Nội", "Phụ cấp lưu trú 320.000 đồng một ngày."],
+            ["đà nẵng", "Quy định công tác phí – Chi nhánh Đà Nẵng", "Phụ cấp lưu trú 390.000 đồng một ngày."],
+            ...["email", "tài sản", "bảo hành", "đào tạo"].map((name) => [
+              name, `Quy định ${name} – Chi nhánh`, "Quy định này theo quy định chung của chi nhánh, mọi quy định khác bãi bỏ.",
+            ]),
+          ].map(([id, title, content]) => ({ id, sourceId: id, text: `${title}\n${content}` })),
+        );
+        const all = new Set(["hà nội", "đà nẵng", "email", "tài sản", "bảo hành", "đào tạo"]);
+        const found = (question: string, allowed = all) => index.search(question, allowed, 2).map((hit) => hit.id);
+        assert.deepEqual(found("Theo quy định của chi nhánh Đà Nẵng, phụ cấp lưu trú là bao nhiêu?"), ["đà nẵng", "hà nội"]);
+        assert.deepEqual(found("phu cap luu tru da nang"), ["đà nẵng", "hà nội"]);
+        assert.deepEqual(found("phụ cấp lưu trú", new Set(["email"])), []);
+        assert.equal(index.search("phụ cấp lưu trú", all, 1)[0].coverage, 1);
+        assert.ok(index.search("quy định giá vàng hôm nay", all, 1)[0].coverage < 0.25, "chỉ trùng chữ có ở mọi nơi");
+        assert.deepEqual([found(""), new Bm25Index([]).search("gì", all, 3)], [[], []]);
+      }),
+    () =>
+      test("Rerank: xếp theo điểm, bỏ đoạn 0 điểm, đoạn mô hình quên chấm giữ nguyên chỗ", () => {
+        const chunks = ["a", "b", "c", "d"].map((chunkId) => ({ chunkId, sourceId: "", title: "", content: "", score: 0 }));
+        const order = (...grades: [number, number][]) => orderByGrade(chunks, new Map(grades)).map((c) => `${c.chunkId}${c.rerankScore ?? ""}`).join(" ");
+        assert.equal(order([0, 1], [1, 3], [2, 3], [3, 2]), "b3 c3 d2 a1");
+        assert.equal(order([0, 0], [2, 3], [3, 1]), "c3 b d1");
+        assert.equal(order([3, 3], [9, 3]), "a b c d3");
+        assert.equal(order([0, 0], [1, 0], [2, 0], [3, 0]), "");
+      }),
+    () =>
+      test("Hỏi mô hình: mô hình chính trước; nó lỗi, hết lượt hay quá chậm thì mô hình kế tiếp trả lời", async () => {
+        const ask = async (replies: Record<string, string | null>, rpm = 0) => {
+          const asked: string[] = [];
+          const answer = await firstToAnswer(Object.keys(replies), { rpm, budgetMs: 300 }, async (model, timeoutMs) => {
+            asked.push(model);
+            const reply = replies[model];
+            if (reply === null) return new Promise<string>((_, reject) => setTimeout(() => reject(new Error("aborted")), timeoutMs));
+            if (reply.startsWith("[")) throw new Error(reply);
+            return reply;
+          }).catch((error: Error) => error.message);
+          return `${asked.join(" ")}: ${answer}`;
+        };
+        const [down, dayOver] = ["[503 Service Unavailable] quá tải", "[429 Too Many Requests] GenerateRequestsPerDay"];
+        assert.equal(await ask({ a: "1", b: "2" }), "a: 1");
+        assert.equal(await ask({ a: down, b: "2" }), "a b: 2");
+        assert.equal(await ask({ a: null, b: "2" }), "a b: 2");
+        assert.equal(await ask({ a: null }), "a: aborted");
+        assert.equal(await ask({ a: down, b: down }), `a b: ${down}`);
+        assert.equal(await ask({ c: dayOver, b: "2" }), "c b: 2");
+        assert.equal(await ask({ c: "1", b: "2" }), "b: 2", "hết hạn mức ngày thì hôm đó không hỏi lại");
+        assert.deepEqual([await ask({ d: "1", e: "2" }, 1), await ask({ d: "1", e: "2" }, 1)], ["d: 1", "e: 2"]);
+        assert.match(await ask({ d: "1", e: "2" }, 1), /^: No e request slot/);
+      }),
+    () =>
+      test("Chấm truy hồi: đúng tài liệu, đúng điều, giá trị trọn vẹn; không tính dấu và chỗ xuống dòng", () => {
+        assert.ok(states("được nghỉ tối đa 3\nngày.", "3 ngày") && states("(4 MUC)", "4 mức"));
+        for (const [text, value] of [["nghỉ 13 ngày", "3 ngày"], ["29.000.000 đồng", "29.000"], ["1,5 lần", "5 lần"], ["Điều 4. Tỷ lệ", "4 mức"]]) assert.ok(!states(text, value), text);
+        const passage = { title: "Quy chế nhân sự 2025 (bản lưu)", content: "Điều 5. Nghỉ ốm\nQuá 3 ngày phải có giấy xác nhận." };
+        const wanted = { expectedSources: ["Quy chế nhân sự 2025"], expectedClause: "Nghỉ ốm", expectedText: ["3 ngày"] };
+        assert.ok(isExpected(passage, wanted) && isExpected(passage, {}));
+        for (const other of [{ expectedSources: ["2024"] }, { expectedClause: "Thử việc" }, { expectedText: ["5 ngày"] }]) assert.ok(!isExpected(passage, { ...wanted, ...other }));
+      }),
   ];
 }
 
@@ -356,6 +424,10 @@ async function main() {
   const { communitiesView, entitiesView } = await import("../src/lib/graph/explore");
   const { evidenceOf, localGraphContext } = await import("../src/lib/graph/global-search");
   const { plannedSplits, splitWrongMerges } = await import("../src/lib/graph/undo-merges");
+  const { listStaleSourceIds } = await import("../src/lib/ai-status");
+  const { reindexChunk } = await import("../src/lib/rag/reindex-chunk");
+  const { renewVectors, staleChunks } = await import("../src/lib/rag/reembed");
+  const { dropNearDuplicates, hybridSearch } = await import("../src/lib/rag/retrieve");
   const { conflictFlags, documentChunks, graphBuilds, graphCommunities, sources } = schema;
 
   const setup = postgres(url.href, { max: 1, onnotice: () => undefined });
@@ -768,6 +840,81 @@ async function main() {
       holder = next;
     }
     await deleteGraphBySourceId(holder);
+  });
+
+  /* ---------------- retrieval ---------------- */
+
+  const textOf = async (chunkId: string) => (await db.select().from(documentChunks).where(eq(documentChunks.id, chunkId)))[0];
+
+  await test("Vector tạo từ tiêu đề và nội dung, cả khi nạp tài liệu lẫn khi sửa một đoạn", async () => {
+    llm.embedded = [];
+    const id = await upload("Quy định Xe nâng", documentText("Xe nâng"));
+    const [chunkId, other] = await chunkIds(id);
+    const contents = [(await textOf(chunkId)).content, (await textOf(other)).content];
+    assert.deepEqual(llm.embedded.sort(), contents.map((content) => `Quy định Xe nâng\n${content}`).sort());
+    llm.embedded = [];
+    await db.update(documentChunks).set({ content: "Xe nâng kiểm định mỗi năm.", embedding: null }).where(eq(documentChunks.id, chunkId));
+    await reindexChunk(id, chunkId);
+    assert.deepEqual(llm.embedded, ["Quy định Xe nâng\nXe nâng kiểm định mỗi năm."]);
+    assert.deepEqual(await listStaleSourceIds(), []);
+    await remove(id);
+  });
+
+  await test("Tìm từ khoá: thấy ngay điều tiến trình khác vừa sửa, chỉ trong tài liệu được xem và đã xử lý xong", async () => {
+    const everything = [...docs.values(), newer];
+    const [stock, leave] = [docs.get("Kho vận")!, docs.get("Nghỉ phép")!];
+    const found = async (question: string, allowed = everything) => [
+      ...new Set((await hybridSearch(question, allowed)).filter((hit) => hit.lexicalHit).map((hit) => hit.sourceId)),
+    ];
+    assert.equal((await found("quy dinh kho van"))[0], stock);
+    assert.deepEqual(await found("máy phát điện"), []);
+    const worker = postgres(url.href, { max: 1 });
+    const [chunkId] = await chunkIds(leave);
+    const { content } = await textOf(chunkId);
+    await worker`UPDATE document_chunks SET content = 'Máy phát điện chạy thử mỗi tháng.' WHERE id = ${chunkId}`;
+    assert.deepEqual(await found("máy phát điện"), [leave]);
+    assert.deepEqual(await found("máy phát điện", [stock]), []);
+    await worker`UPDATE sources SET status = 'processing' WHERE id = ${leave}`;
+    assert.deepEqual(await found("máy phát điện"), []);
+    await worker`UPDATE sources SET status = 'completed' WHERE id = ${leave}`;
+    assert.deepEqual(await found("máy phát điện"), [leave]);
+    await worker`UPDATE sources SET title = 'Quy định Tàu thuỷ' WHERE id = ${leave}`;
+    assert.deepEqual(await found("tàu thuỷ"), [leave]);
+    await worker`UPDATE document_chunks SET content = ${content} WHERE id = ${chunkId}`;
+    await worker`UPDATE sources SET title = 'Quy định Nghỉ phép' WHERE id = ${leave}`;
+    assert.deepEqual([await found("máy phát điện"), await found("tàu thuỷ")], [[], []]);
+    await worker.end();
+  });
+
+  await test("Lọc trùng: bỏ đoạn lặp lại trong cùng tài liệu, giữ hai chi nhánh chỉ khác nhau một con số", () => {
+    const passage = (chunkId: string, sourceId: string, amount: number) => ({
+      chunkId, sourceId, title: "", score: 0,
+      content: `Phụ cấp lưu trú cho mỗi ngày công tác trong nước là ${amount} nghìn đồng, thanh toán theo số ngày thực tế có xác nhận của đơn vị tiếp nhận.`,
+    });
+    const kept = dropNearDuplicates([passage("1", "hà nội", 320), passage("2", "đà nẵng", 390), passage("3", "hà nội", 320)]);
+    assert.deepEqual(kept.map((chunk) => chunk.chunkId), ["1", "2"]);
+  });
+
+  await test("Tạo lại vector kiểu cũ: không động đến đồ thị, bỏ qua đoạn vừa sửa, chạy tiếp không tạo lại lần nữa", async () => {
+    const id = await upload("Quy định Bảo trì", documentText("Bảo trì"));
+    const [chunkId, edited] = await chunkIds(id);
+    const [before, known, calls] = [await textOf(chunkId), await knowledgeOf(id), llm.extractions];
+    await db.execute(sql`UPDATE document_chunks SET metadata = metadata - 'embeddingModel', embedding = (SELECT embedding FROM document_chunks WHERE source_id = ${newer} LIMIT 1) WHERE source_id = ${id}`);
+    assert.deepEqual(await listStaleSourceIds(), [id]);
+    const kept = new Map<string, number[]>();
+    const saved = { get: (text: string) => kept.get(text), add: (text: string, vector: number[]) => void kept.set(text, vector) };
+    const stale = await staleChunks();
+    assert.equal(stale.length, 2);
+    const { content } = await textOf(edited);
+    await db.update(documentChunks).set({ content: "Vừa sửa xong." }).where(eq(documentChunks.id, edited));
+    assert.equal(await renewVectors(stale, saved), 1);
+    assert.deepEqual(await textOf(chunkId), before);
+    await db.update(documentChunks).set({ content }).where(eq(documentChunks.id, edited));
+    llm.embedded = [];
+    assert.equal(await renewVectors(await staleChunks(), saved), 1);
+    assert.deepEqual([llm.embedded, llm.extractions, await staleChunks()], [[], calls, []]);
+    assert.deepEqual(await knowledgeOf(id), known);
+    await remove(id);
   });
 
   /* ---------------- clean up ---------------- */

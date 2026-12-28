@@ -3,38 +3,35 @@
  *
  *   npm run eval:rag                                   # eval/questions.json, modes vector-only + auto
  *   npm run eval:rag -- eval/my.json --modes=vector-only,vector,graph,hybrid,auto
+ *   npm run eval:rag -- eval/my.json --no-rerank       # the search alone, no LLM call
  *
  * questions.json:
  * [
  *   { "question": "Nhân viên được nghỉ phép bao nhiêu ngày?",
  *     "expectedSources": ["Quy chế nhân sự"],   // title substrings (any match = relevant)
- *     "expectedText": ["12 ngày"],              // optional: chunk must also contain one of these
+ *     "expectedClause": "Nghỉ phép năm",        // optional: chunk must also contain this heading
+ *     "expectedText": ["12 ngày"],              // optional: and one of these values
  *     "type": "factual" }                        // optional label, reported per type
  * ]
  *
- * Modes: vector-only = embedding search alone (baseline); vector / graph / hybrid =
- * forced route of the full pipeline; auto = full pipeline with automatic routing.
- * Reports hit@1, hit@3, hit@k, MRR and latency; writes eval/results-<timestamp>.json.
+ * Modes: vector-only = embedding search alone (baseline); vector = with keyword
+ * search and rerank; graph / hybrid = the same, and passages found by walking the
+ * knowledge graph after the others; auto = as in the app.
+ * Reports hit@1, hit@3, hit@k, MRR and latency (without the embedding of the
+ * question, which is kept in eval/vectors.jsonl); writes eval/results-<timestamp>.json.
  */
 import "dotenv/config";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { isExpected, type Expected } from "./expected";
+import { savedVectors } from "./saved-vectors";
 
-type EvalCase = {
-  question: string;
-  expectedSources?: string[];
-  expectedText?: string[];
-  type?: string;
-};
+type EvalCase = Expected & { question: string; type?: string };
 
 type Mode = "auto" | "vector-only" | "vector" | "graph" | "hybrid";
 const ALL_MODES: Mode[] = ["vector-only", "vector", "graph", "hybrid", "auto"];
 
-type CaseResult = { question: string; type: string; rank: number; ms: number; route: string };
-
-function normalize(value: string) {
-  return value.normalize("NFD").replace(/\p{Diacritic}/gu, "").replace(/đ/gi, "d").toLowerCase();
-}
+type CaseResult = { question: string; type: string; rank: number; ms: number; route: string; reranked: boolean };
 
 function summarize(results: CaseResult[]) {
   const n = results.length || 1;
@@ -52,6 +49,8 @@ function summarize(results: CaseResult[]) {
 }
 
 async function main() {
+  const args = process.argv.slice(2);
+  if (args.includes("--no-rerank")) process.env.RAG_RERANK = "false";
   // Imported lazily so dotenv runs before the DB client reads POSTGRES_URL.
   const { db } = await import("../src/lib/db");
   const { sources } = await import("../src/lib/db/schema");
@@ -59,8 +58,9 @@ async function main() {
   const { retrieveContext } = await import("../src/lib/langgraph/router");
   const { env } = await import("../src/lib/env");
   const { retrievalHealth } = await import("../src/lib/rag/retrieve");
+  const { currentEmbeddingModel, embedQuery, questionText, rememberQuery } = await import("../src/lib/rag/embeddings");
+  const { QuotaWaitExceeded } = await import("../src/lib/llm/limit");
 
-  const args = process.argv.slice(2);
   const file =
     args.find((arg) => !arg.startsWith("--")) ?? path.join(process.cwd(), "eval", "questions.json");
   const modesArg = args.find((arg) => arg.startsWith("--modes="))?.slice(8);
@@ -72,8 +72,27 @@ async function main() {
   const allSourceIds = (
     await db.select({ id: sources.id }).from(sources).where(eq(sources.status, "completed"))
   ).map((row) => row.id);
-  const k = env().RAG_TOP_K;
-  console.log(`${cases.length} câu hỏi · ${allSourceIds.length} tài liệu · top-${k} · ${modes.join(", ")}\n`);
+  const { RAG_TOP_K: k, RAG_RERANK: rerank, GEMINI_EXTRACT_RPM: rpm, LLM_PROVIDER: provider } = env();
+  // Rerank is one LLM call per question: slowly enough for the main model to take them all, as in the app.
+  const paced = rerank && provider === "gemini" && rpm > 0 && modes.some((mode) => mode !== "vector-only");
+  const gapMs = paced ? 60_000 / rpm : 0;
+  console.log(
+    `${cases.length} câu hỏi · ${allSourceIds.length} tài liệu · top-${k} · ${modes.join(", ")} · ${rerank ? "có" : "tắt"} rerank${gapMs ? ` (khoảng ${Math.ceil((cases.length * gapMs) / 60_000)} phút mỗi chế độ vì hạn mức ${rpm} lượt/phút)` : ""}\n`,
+  );
+
+  const saved = savedVectors(currentEmbeddingModel());
+  /** Not part of the measurement: the vector from the file, or a new one, however long the quota takes. */
+  async function prepareVector(question: string) {
+    const known = saved.get(questionText(question));
+    if (known) return rememberQuery(question, known);
+    for (;;) {
+      try {
+        return saved.add(questionText(question), await embedQuery(question));
+      } catch (error) {
+        if (!(error instanceof QuotaWaitExceeded)) throw error;
+      }
+    }
+  }
 
   const report: Record<string, { summary: ReturnType<typeof summarize>; cases: CaseResult[] }> = {};
 
@@ -85,28 +104,22 @@ async function main() {
   // Written after every mode, so a run cut short (quota, network) keeps what it measured.
   const save = async (data: typeof report) => {
     await mkdir(path.join(process.cwd(), "eval"), { recursive: true });
-    await writeFile(out, JSON.stringify({ file, k, modes, report: data }, null, 2), "utf8");
+    await writeFile(out, JSON.stringify({ file, k, rerank, modes, report: data }, null, 2), "utf8");
   };
 
   for (const mode of modes) {
     const results: CaseResult[] = [];
     for (const testCase of cases) {
+      await prepareVector(testCase.question);
       const started = performance.now();
       const context = await retrieveContext({
         question: testCase.question,
         allowedSourceIds: allSourceIds,
         mode,
       });
-      const rank =
-        context.chunks.findIndex((chunk) => {
-          const sourceOk =
-            !testCase.expectedSources?.length ||
-            testCase.expectedSources.some((t) => normalize(chunk.title).includes(normalize(t)));
-          const textOk =
-            !testCase.expectedText?.length ||
-            testCase.expectedText.some((t) => normalize(chunk.content).includes(normalize(t)));
-          return sourceOk && textOk;
-        }) + 1;
+      const ms = Math.round(performance.now() - started);
+      // The passages after the first k were added because they contradict one of them.
+      const rank = context.chunks.slice(0, k).findIndex((chunk) => isExpected(chunk, testCase)) + 1;
       if (retrievalHealth.vectorFailures) {
         // A run without vector search measures something else: stop, keep what is done.
         console.error(`\n✗ Tìm kiếm vector lỗi, dừng đánh giá: ${retrievalHealth.lastError}`);
@@ -117,15 +130,18 @@ async function main() {
         question: testCase.question,
         type: testCase.type ?? "-",
         rank,
-        ms: Math.round(performance.now() - started),
+        ms,
         route: context.route,
+        // Only grades can leave a question without passages.
+        reranked: !context.chunks.length || context.trace.chunks.some((chunk) => chunk.reranked !== undefined),
       });
       process.stdout.write(rank ? "." : "x");
+      if (mode !== "vector-only") await new Promise((resolve) => setTimeout(resolve, gapMs - ms));
     }
     report[mode] = { summary: summarize(results), cases: results };
     const s = report[mode].summary;
     process.stdout.write(
-      `  ${mode}: hit@1 ${(s.hit1 * 100).toFixed(1)}% · hit@3 ${(s.hit3 * 100).toFixed(1)}% · MRR ${s.mrr.toFixed(3)} · p50 ${s.p50} ms\n`,
+      `  ${mode}: hit@1 ${(s.hit1 * 100).toFixed(1)}% · hit@3 ${(s.hit3 * 100).toFixed(1)}% · MRR ${s.mrr.toFixed(3)} · p50 ${s.p50} ms${rerank && mode !== "vector-only" ? ` · rerank được ${results.filter((r) => r.reranked).length}/${results.length} câu` : ""}\n`,
     );
     await save(report);
   }

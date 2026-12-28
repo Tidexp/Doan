@@ -19,8 +19,6 @@ export type SearchTerms = {
   words: string[];
   /** Adjacent word pairs/triples — Vietnamese compounds ("nghỉ phép", "bảo hiểm xã hội"). */
   phrases: string[];
-  /** Postgres to_tsquery expression (OR of words, boosted adjacent phrases). */
-  tsQuery: string;
 };
 
 export function extractSearchTerms(text: string): SearchTerms {
@@ -44,10 +42,5 @@ export function extractSearchTerms(text: string): SearchTerms {
   }
   flush();
 
-  const phraseList = [...phrases].slice(0, 10);
-  const parts = [
-    ...phraseList.map((phrase) => `(${phrase.split(" ").join(" <-> ")})`),
-    ...words,
-  ];
-  return { words, phrases: phraseList, tsQuery: parts.join(" | ") };
+  return { words, phrases: [...phrases].slice(0, 10) };
 }

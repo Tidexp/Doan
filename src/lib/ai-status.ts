@@ -1,17 +1,13 @@
-import { sql } from "drizzle-orm";
 import { db } from "@/lib/db";
+import { documentChunks } from "@/lib/db/schema";
 import { env } from "@/lib/env";
 import { currentEmbeddingModel } from "@/lib/rag/embeddings";
+import { hasStaleVector } from "@/lib/rag/reembed";
 
-/** Documents whose vectors come from a different embedding model than the one now configured. */
+/** Documents with vectors that new ones cannot be compared with: another model, or made without the title. */
 export async function listStaleSourceIds(): Promise<string[]> {
-  const model = currentEmbeddingModel();
-  const legacy = `gemini:${env().GEMINI_EMBEDDING_MODEL}`;
-  const rows = await db.execute<{ source_id: string }>(sql`
-    SELECT DISTINCT source_id FROM document_chunks
-    WHERE embedding IS NOT NULL
-      AND coalesce(metadata->>'embeddingModel', ${legacy}) <> ${model}`);
-  return rows.map((row) => row.source_id);
+  const rows = await db.selectDistinct({ id: documentChunks.sourceId }).from(documentChunks).where(hasStaleVector());
+  return rows.map((row) => row.id);
 }
 
 export async function getAiStatus() {

@@ -63,12 +63,36 @@ Chấm bằng `npx tsx scripts/bench/quality.ts` trên 52 tài liệu.
 
 Recall dao động giữa các lần chạy vì mô hình flash-lite không cho kết luận ổn định.
 
-## 5. Độ chính xác truy hồi (chưa hoàn thành)
+## 5. Độ chính xác truy hồi
 
-Chạy dở do hết hạn mức embedding theo ngày. Chế độ chỉ-vector: 99/114 câu có đoạn đúng trong top-6 (hit@6 ≈ 87%); hit@1, MRR và so sánh với Hybrid RAG cần chạy lại khi hạn mức hồi:
+Đo ngày 28/12/2026, 114 câu, trên bản sao của CSDL (56 tài liệu, 563 đoạn). Một đoạn chỉ được tính là đúng khi đúng tài liệu, đúng điều khoản và có giá trị của đáp án. Sau khi thay 563 vector trên Neon, đo lại hai cấu hình tắt rerank trên dữ liệu thật ra đúng các số trong bảng.
+
+| Cấu hình | hit@1 | hit@3 | hit@6 | MRR |
+| --- | --- | --- | --- | --- |
+| Trước · chỉ vector | 41,2% | 60,5% | 87,7% | 0,547 |
+| Trước · tự động, tắt rerank | 11,4% | 23,7% | 40,4% | 0,204 |
+| Trước · tự động, có rerank (99/114 câu rerank được) | 76,3% | 80,7% | 84,2% | 0,792 |
+| **Sau · chỉ vector** | 96,5% | 99,1% | 100% | 0,980 |
+| **Sau · tự động, tắt rerank** | **97,4%** | **100%** | **100%** | **0,987** |
+| **Sau · tự động, có rerank** (106/114 câu rerank được) | **100%** | **100%** | **100%** | **1,000** |
+
+Tác dụng của từng thay đổi, thêm lần lượt (chế độ tự động, tắt rerank):
+
+| Thay đổi | hit@1 | hit@3 | hit@6 | MRR |
+| --- | --- | --- | --- | --- |
+| Vector gồm tiêu đề tài liệu, câu hỏi theo mẫu của `gemini-embedding-2` | 15,8% | 34,2% | 55,3% | 0,278 |
+| Từ khoá xếp hạng bằng BM25 thay cho `ts_rank_cd` | 87,7% | 100% | 100% | 0,937 |
+| Chỉ lọc đoạn trùng trong cùng một tài liệu | 86,8% | 100% | 100% | 0,931 |
+| Đồ thị không còn góp thứ hạng đoạn | 97,4% | 100% | 100% | 0,987 |
+
+Lọc trùng làm hit@1 giảm 1 câu, nhưng giữ lại đủ các chi nhánh khi câu hỏi không nêu chi nhánh nào.
+
+**Giới hạn:** câu hỏi do cùng một bộ sinh với tài liệu nên dùng gần đúng từ ngữ của văn bản, và kết quả đã gần chạm trần. Bộ này không đủ để so các cấu hình tốt với nhau.
+
+Chạy lại không tốn lượt gọi LLM (vector câu hỏi được giữ trong `eval/vectors.jsonl`):
 
 ```
-npx tsx scripts/eval-rag.ts eval/questions-bench.json --modes=vector-only,auto
+npm run eval:rag -- eval/questions-bench.json --no-rerank
 npx tsx scripts/bench/answer-latency.ts 20
 ```
 

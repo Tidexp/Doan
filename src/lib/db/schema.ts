@@ -145,8 +145,9 @@ export const documentChunks = pgTable(
     // Gemini embedding-2 = 3072 dims. Keep this in sync with GEMINI_EMBEDDING_MODEL.
     embedding: vector("embedding", { dimensions: 3072 }),
     metadata: jsonb("metadata").$type<ChunkMetadata>().notNull(),
-    // Accent-insensitive full-text index. Needs immutable_unaccent() from
-    // scripts/rag-upgrade.sql (run `npm run db:rag-upgrade` before db:push).
+    // Not read any more: keyword search ranks with src/lib/rag/bm25.ts. Kept so that
+    // db:push does not drop it; needs immutable_unaccent() from scripts/rag-upgrade.sql
+    // (run `npm run db:rag-upgrade` before db:push).
     searchVector: tsvector("search_vector").generatedAlwaysAs(
       sql`to_tsvector('simple', immutable_unaccent(content))`,
     ),

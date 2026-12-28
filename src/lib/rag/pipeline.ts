@@ -9,7 +9,7 @@ import { replaceSourceGraph, type GraphPayload } from "@/lib/graph/queries";
 import { detectConflicts } from "@/lib/graph/cross-document-conflicts";
 import { chunkDocument, hashContent, type TextChunk } from "./chunk";
 import { flagNearDuplicates } from "./dedup";
-import { currentEmbeddingModel, embedMany } from "./embeddings";
+import { currentEmbeddingModel, embedMany, passageText } from "./embeddings";
 import { extractMany } from "./extract";
 import { parseDocument } from "./parse";
 
@@ -272,7 +272,7 @@ export async function processSource(sourceId: string) {
         sourceId,
         "embed",
         async () => {
-          const vectors = await embedMany(missing.map((chunk) => chunk.content));
+          const vectors = await embedMany(missing.map((chunk) => passageText(source.title, chunk.content)));
           await updateEmbeddings(
             missing.map((chunk, index) => ({ id: chunk.id, embedding: vectors[index] })),
           );

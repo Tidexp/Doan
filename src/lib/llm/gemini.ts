@@ -1,7 +1,7 @@
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import { env, isLocalLLM } from "@/lib/env";
 import { localChatModel, localEmbeddingModel } from "@/lib/llm/local";
-import { paced, pooled } from "@/lib/llm/limit";
+import { firstToAnswer, paced, pooled } from "@/lib/llm/limit";
 
 type GeminiModel = ReturnType<GoogleGenerativeAI["getGenerativeModel"]>;
 
@@ -18,12 +18,12 @@ export function gemini() {
 
 /**
  * "background" (worker: extraction, conflict checks) waits for a quota slot and
- * retries on 429; "interactive" (rewrite, rerank) waits at most its timeout and
- * never retries, so a busy quota only skips the optional step.
+ * retries on 429; "interactive" (rewrite, rerank) waits for nothing: another
+ * model takes over, and past its timeout the optional step is skipped.
  */
 export type Pace = "background" | "interactive";
 
-/** `timeoutMs` bounds each request; use a short one for optional steps (rewrite, rerank). */
+/** `timeoutMs` bounds each request, or the whole step when interactive; use a short one for optional steps (rewrite, rerank). */
 export function extractModel(
   timeoutMs?: number,
   pace: Pace = timeoutMs ? "interactive" : "background",
@@ -41,13 +41,15 @@ export function extractModel(
   const build = (name: string) => jsonModel(name, timeoutMs);
   const model = build(config.GEMINI_EXTRACT_MODEL);
   // Background work spreads over the pool of free models (each has its own quota);
-  // interactive steps stay on the main model and only wait as long as their timeout.
+  // interactive steps use the main model, and the others only when it cannot answer.
   const pool = backgroundModels();
+  const mainFirst = [...new Set([config.GEMINI_EXTRACT_MODEL, ...pool])];
+  const rpm = config.GEMINI_EXTRACT_RPM;
   model.generateContent = (request) =>
     pace === "background"
-      ? pooled(pool, { rpm: config.GEMINI_EXTRACT_RPM, attempts: 6 }, (name) => build(name).generateContent(request))
-      : pooled(pool, { rpm: config.GEMINI_EXTRACT_RPM, maxWaitMs: timeoutMs ?? 0 }, (name) =>
-          build(name).generateContent(request),
+      ? pooled(pool, { rpm, attempts: 6 }, (name) => build(name).generateContent(request))
+      : firstToAnswer(mainFirst, { rpm, budgetMs: timeoutMs ?? 10_000 }, (name, limit) =>
+          jsonModel(name, limit).generateContent(request),
         );
   return model;
 }

@@ -45,6 +45,13 @@ class MinuteWindow {
     return run;
   }
 
+  /** Take a slot if one is free right now. */
+  tryAcquire() {
+    const free = this.load() < this.rpm;
+    if (free) this.stamps.push(Date.now());
+    return free;
+  }
+
   /** Requests counted in the last minute (for picking the least busy model). */
   load() {
     const now = Date.now();
@@ -138,6 +145,13 @@ function nextPacificMidnight(now = Date.now()) {
   return now + (midnight.getTime() - pacific.getTime());
 }
 
+const outOfDailyQuota = (error: unknown) => isDailyQuota(error) && httpStatus(error) === 429;
+
+function retire(model: string) {
+  exhaustedUntil.set(model, nextPacificMidnight());
+  console.warn(`[llm] ${model} is out of daily quota; using the other models until the reset.`);
+}
+
 export class AllModelsExhausted extends Error {
   constructor(models: string[]) {
     super(`Every model in the pool is out of daily quota: ${models.join(", ")}`);
@@ -170,9 +184,8 @@ export async function pooled<T>(
     try {
       return await run(model);
     } catch (error) {
-      if (isDailyQuota(error) && httpStatus(error) === 429) {
-        exhaustedUntil.set(model, nextPacificMidnight());
-        console.warn(`[llm] ${model} is out of daily quota; using the other models until the reset.`);
+      if (outOfDailyQuota(error)) {
+        retire(model);
         continue; // does not count as an attempt: another model takes it
       }
       if (attempt >= attempts || !isRetryable(error)) throw error;
@@ -180,6 +193,61 @@ export async function pooled<T>(
       await sleep(retryDelayMs(error, attempt - 1));
     }
   }
+}
+
+/**
+ * For a step someone is waiting on: ask the models in the order given, best
+ * first, and take the first answer. The next model is asked as soon as one is
+ * busy, out of quota or fails, and also after half of `budgetMs` without an
+ * answer: under load the free models take anything from 2 to 25 seconds. `run`
+ * is told how much time is left.
+ */
+export function firstToAnswer<T>(
+  models: string[],
+  { rpm, budgetMs }: { rpm: number; budgetMs: number },
+  run: (model: string, timeoutMs: number) => Promise<T>,
+): Promise<T> {
+  const deadline = Date.now() + budgetMs;
+  const untried = [...models];
+  let failure: unknown = new AllModelsExhausted(models);
+  const nextFree = () => {
+    for (let model = untried.shift(); model; model = untried.shift()) {
+      if ((exhaustedUntil.get(model) ?? 0) > Date.now()) continue;
+      if (rpm <= 0 || windowFor(model, rpm).tryAcquire()) return model;
+      failure = new QuotaWaitExceeded(model);
+    }
+  };
+  return new Promise((resolve, reject) => {
+    let running = 0;
+    let answered = false;
+    let halfTime: ReturnType<typeof setTimeout> | undefined;
+    const askNext = () => {
+      clearTimeout(halfTime);
+      if (answered) return;
+      const left = deadline - Date.now();
+      const model = left > 0 ? nextFree() : undefined;
+      if (!model) {
+        if (running === 0) reject(failure);
+        return;
+      }
+      running += 1;
+      halfTime = setTimeout(askNext, budgetMs / 2);
+      void (async () => run(model, left))().then(
+        (answer) => {
+          answered = true;
+          clearTimeout(halfTime);
+          resolve(answer);
+        },
+        (error) => {
+          if (outOfDailyQuota(error)) retire(model);
+          failure = error;
+          running -= 1;
+          askNext();
+        },
+      );
+    };
+    askNext();
+  });
 }
 
 export async function paced<T>(model: string, options: PaceOptions, run: () => Promise<T>): Promise<T> {

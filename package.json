@@ -13,6 +13,7 @@
     "db:seed": "tsx src/lib/db/seed.ts",
     "db:setup": "drizzle-kit push --force && tsx scripts/rag-upgrade.ts && tsx src/lib/db/seed.ts",
     "db:rag-upgrade": "tsx scripts/rag-upgrade.ts",
+    "rag:reembed": "tsx scripts/reembed.ts",
     "eval:rag": "tsx scripts/eval-rag.ts",
     "bench:pipeline": "tsx scripts/bench-pipeline.ts",
     "test:permissions": "tsx scripts/test-permissions.ts",

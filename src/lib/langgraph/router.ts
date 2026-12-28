@@ -29,11 +29,9 @@ export type RagRoute = "vector" | "graph" | "hybrid" | "global";
  */
 export type RetrievalMode = "auto" | "vector-only" | RagRoute;
 
-/** Weight of the graph ranking in fusion; the graph route trusts it more. */
-const GRAPH_WEIGHT: Record<RagRoute, number> = { vector: 0, hybrid: 1, graph: 2, global: 1 };
-
-const RRF_K = 60;
 const CANDIDATES = 24;
+/** Candidates that only the graph walk found; the rerank step decides whether they move up. */
+const GRAPH_CANDIDATES = 4;
 
 const RagState = Annotation.Root({
   question: Annotation<string>(),
@@ -84,49 +82,38 @@ async function rewriteNode(state: typeof RagState.State) {
   return { searchQuery, route };
 }
 
+/** Passages that mention what the question mentions, found by walking the knowledge graph. */
+async function graphPassages(question: string, allowedSourceIds: string[]) {
+  const { phrases, words } = extractSearchTerms(question);
+  // Multi-word phrases first: Vietnamese compounds match entity labels better.
+  const terms = [...phrases, ...words.filter((w) => w.length > 2)].slice(0, 12);
+  const hits = await traverseRelatedChunks(terms, allowedSourceIds, 12, question).catch((error: unknown) => {
+    const reason = error instanceof Error ? error.message.split("\n")[0] : String(error);
+    console.warn(`Graph traversal skipped: ${reason}`);
+    return [];
+  });
+  const ordered = [...hits].sort((a, b) => a.hops - b.hops);
+  const chunks = await getChunksByIds([...new Set(ordered.map((h) => h.chunkId))]);
+  const position = new Map(ordered.map((hit, index) => [hit.chunkId, index]));
+  return chunks.sort((a, b) => (position.get(a.chunkId) ?? 0) - (position.get(b.chunkId) ?? 0));
+}
+
 async function retrieveNode(state: typeof RagState.State) {
-  const graphWeight = GRAPH_WEIGHT[state.route];
-  const runGraph = graphWeight > 0 && graphReachable();
+  // Not in "auto": for 114 questions the walk found no right passage that the
+  // search had missed, and ranked with the others it pushed right ones out. The
+  // forced routes still walk, so that an evaluation can measure it again.
+  const walkGraph = state.mode !== "auto" && state.route !== "vector" && graphReachable();
 
   const [searchHits, graphHits] = await Promise.all([
     hybridSearch(state.searchQuery, state.allowedSourceIds, CANDIDATES, {
       lexical: state.mode !== "vector-only",
     }),
-    runGraph
-      ? (async () => {
-          const { phrases, words } = extractSearchTerms(state.searchQuery);
-          // Multi-word phrases first: Vietnamese compounds match entity labels better.
-          const terms = [...phrases, ...words.filter((w) => w.length > 2)].slice(0, 12);
-          const hits = await traverseRelatedChunks(terms, state.allowedSourceIds, 12, state.searchQuery).catch(
-            (error: unknown) => {
-              const reason = error instanceof Error ? error.message.split("\n")[0] : String(error);
-              console.warn(`Graph traversal skipped: ${reason}`);
-              return [];
-            },
-          );
-          const ordered = [...hits].sort((a, b) => a.hops - b.hops);
-          const chunks = await getChunksByIds([...new Set(ordered.map((h) => h.chunkId))]);
-          const position = new Map(ordered.map((hit, index) => [hit.chunkId, index]));
-          return chunks.sort(
-            (a, b) => (position.get(a.chunkId) ?? 0) - (position.get(b.chunkId) ?? 0),
-          );
-        })()
-      : Promise.resolve([] as RetrievedChunk[]),
+    walkGraph ? graphPassages(state.searchQuery, state.allowedSourceIds) : [],
   ]);
 
-  // Graph results join the fusion as a third ranked list.
-  const fused = new Map(searchHits.map((chunk) => [chunk.chunkId, { ...chunk }]));
-  graphHits.forEach((chunk, rank) => {
-    const bonus = graphWeight / (RRF_K + rank + 1);
-    const existing = fused.get(chunk.chunkId);
-    if (existing) existing.score += bonus;
-    else fused.set(chunk.chunkId, { ...chunk, score: bonus });
-  });
-
-  const candidates = dropNearDuplicates(
-    [...fused.values()].sort((a, b) => b.score - a.score),
-  ).slice(0, CANDIDATES);
-  return { candidates };
+  const found = new Set(searchHits.map((chunk) => chunk.chunkId));
+  const extra = graphHits.filter((chunk) => !found.has(chunk.chunkId)).slice(0, GRAPH_CANDIDATES);
+  return { candidates: dropNearDuplicates([...searchHits.slice(0, CANDIDATES - extra.length), ...extra]) };
 }
 
 async function rerankNode(state: typeof RagState.State) {

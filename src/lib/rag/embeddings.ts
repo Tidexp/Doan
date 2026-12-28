@@ -9,12 +9,35 @@ const MAX_INPUT_CHARS = 8000;
 const BATCH_SIZE = 100;
 const MAX_ATTEMPTS = 6;
 
-/** Identifies the vector space of new embeddings, e.g. "local:bge-m3". */
+/** Identifies the vector space of new embeddings, e.g. "local:bge-m3+title"; "+title": made from passageText(). */
 export function currentEmbeddingModel() {
   const config = env();
   return config.LLM_PROVIDER === "local"
-    ? `local:${config.LOCAL_EMBEDDING_MODEL}`
-    : `gemini:${config.GEMINI_EMBEDDING_MODEL}`;
+    ? `local:${config.LOCAL_EMBEDDING_MODEL}+title`
+    : `gemini:${config.GEMINI_EMBEDDING_MODEL}+title`;
+}
+
+/**
+ * gemini-embedding-2 ignores `taskType`: it reads the task and the title from
+ * the text itself (https://ai.google.dev/gemini-api/docs/embeddings).
+ */
+function readsTaskFromText() {
+  const config = env();
+  return config.LLM_PROVIDER !== "local" && config.GEMINI_EMBEDDING_MODEL.includes("embedding-2");
+}
+
+/**
+ * What is embedded for a passage. Most passages do not say which branch or year
+ * they belong to, only the title does: without it, the same clause of three
+ * branches has nearly the same vector.
+ */
+export function passageText(title: string, content: string) {
+  return readsTaskFromText() ? `title: ${title} | text: ${content}` : `${title}\n${content}`;
+}
+
+/** What is embedded for a question. */
+export function questionText(question: string) {
+  return readsTaskFromText() ? `task: search result | query: ${question}` : question;
 }
 
 export type EmbedPurpose = "document" | "query";
@@ -24,7 +47,7 @@ export type EmbedPurpose = "document" | "query";
 let taskTypesSupported = true;
 
 function shouldSendTaskTypes() {
-  return taskTypesSupported && env().EMBED_TASK_TYPES;
+  return taskTypesSupported && env().EMBED_TASK_TYPES && !readsTaskFromText();
 }
 
 function buildRequest(
@@ -117,8 +140,15 @@ export async function embedText(
 const QUERY_CACHE_SIZE = 500;
 const queryCache = new Map<string, Promise<number[]>>();
 
+const queryKey = (text: string) => `${currentEmbeddingModel()}\u0000${text.normalize("NFC").trim()}`;
+
+/** Hand embedQuery a vector made earlier (evaluations keep theirs in a file). */
+export function rememberQuery(text: string, vector: number[]) {
+  queryCache.set(queryKey(text), Promise.resolve(vector));
+}
+
 export function embedQuery(text: string) {
-  const key = `${currentEmbeddingModel()}\u0000${text.normalize("NFC").trim()}`;
+  const key = queryKey(text);
   const cached = queryCache.get(key);
   if (cached) {
     // Map keeps insertion order: re-insert to mark as recently used.
@@ -126,7 +156,7 @@ export function embedQuery(text: string) {
     queryCache.set(key, cached);
     return cached;
   }
-  const pending = embedText(text, "query");
+  const pending = embedText(questionText(text), "query");
   queryCache.set(key, pending);
   pending.catch(() => queryCache.delete(key));
   if (queryCache.size > QUERY_CACHE_SIZE) {

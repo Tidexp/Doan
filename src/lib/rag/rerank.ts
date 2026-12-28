@@ -1,26 +1,38 @@
+import { env } from "@/lib/env";
 import { extractModel, parseJsonObject } from "@/lib/llm/gemini";
-
-const OPTIONAL_STEP_TIMEOUT_MS = 10_000;
 import type { RetrievedChunk } from "./retrieve";
 
-const SNIPPET_CHARS = 700;
+const OPTIONAL_STEP_TIMEOUT_MS = 10_000;
+
+type RerankedChunk = RetrievedChunk & { rerankScore?: number };
 
 /**
- * LLM relevance grading (0–3) over retrieval candidates. Keeps chunks graded
- * ≥ 1, best first. Falls back to the fused order if grading fails.
+ * Best grade first (then the order of the search) in the places the graded
+ * chunks had; those graded 0 are dropped. A chunk the model forgot keeps its
+ * place: it may be the right one.
  */
-export async function rerankChunks(
-  query: string,
-  candidates: RetrievedChunk[],
-  topK: number,
-): Promise<(RetrievedChunk & { rerankScore?: number })[]> {
+export function orderByGrade(candidates: RetrievedChunk[], grades: ReadonlyMap<number, number>): RerankedChunk[] {
+  const graded = candidates
+    .map((chunk, index) => ({ ...chunk, rerankScore: grades.get(index) ?? 0 }))
+    .filter((chunk) => chunk.rerankScore >= 1)
+    .sort((a, b) => b.rerankScore - a.rerankScore);
+  return candidates.flatMap((chunk, index) => (grades.has(index) ? graded.splice(0, 1) : [chunk]));
+}
+
+/**
+ * LLM relevance grading (0–3) over retrieval candidates, best first. Falls back
+ * to the fused order if grading fails.
+ */
+export async function rerankChunks(query: string, candidates: RetrievedChunk[], topK: number): Promise<RerankedChunk[]> {
   if (candidates.length <= 1) return candidates.slice(0, topK);
 
+  // Whole passages: for 4 of 114 questions the answer is not in the first 700 characters.
+  const maxChars = env().CHUNK_MAX_CHARS;
   const listing = candidates
     .map(
       (chunk, index) =>
         `[${index}] ${chunk.title}${chunk.heading ? ` — ${chunk.heading}` : ""}\n${chunk.content
-          .slice(0, SNIPPET_CHARS)
+          .slice(0, maxChars)
           .replace(/\s+/g, " ")}`,
     )
     .join("\n\n");
@@ -44,14 +56,7 @@ ${listing}`;
       if (typeof item.i === "number" && typeof item.s === "number") grades.set(item.i, item.s);
     }
     if (grades.size === 0) throw new Error("Empty rerank response");
-
-    return candidates
-      .map((chunk, index) => ({ chunk, index, grade: grades.get(index) ?? 0 }))
-      .filter((item) => item.grade >= 1)
-      // Stable: higher grade first, then original fused rank.
-      .sort((a, b) => b.grade - a.grade || a.index - b.index)
-      .slice(0, topK)
-      .map((item) => ({ ...item.chunk, rerankScore: item.grade }));
+    return orderByGrade(candidates, grades).slice(0, topK);
   } catch (error) {
     console.warn("Rerank failed; using fused ranking.", error);
     return candidates.slice(0, topK);

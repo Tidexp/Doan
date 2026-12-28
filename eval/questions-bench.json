@@ -4,6 +4,7 @@
   "expectedSources": [
    "Quy định quản lý tài sản – Chi nhánh TP. Hồ Chí Minh"
   ],
+  "expectedClause": "Tài sản cố định",
   "expectedText": [
    "29.000.000 đồng"
   ],
@@ -15,6 +16,7 @@
   "expectedSources": [
    "Quy định quản lý tài sản – Chi nhánh TP. Hồ Chí Minh"
   ],
+  "expectedClause": "Quản lý tài sản",
   "expectedText": [
    "Ban Giám đốc chi nhánh"
   ],
@@ -26,6 +28,7 @@
   "expectedSources": [
    "Quy trình phê duyệt hợp đồng – Chi nhánh TP. Hồ Chí Minh"
   ],
+  "expectedClause": "Thời hạn rà soát",
   "expectedText": [
    "10 ngày làm việc"
   ],
@@ -37,6 +40,7 @@
   "expectedSources": [
    "Quy trình phê duyệt hợp đồng – Chi nhánh TP. Hồ Chí Minh"
   ],
+  "expectedClause": "Gia hạn",
   "expectedText": [
    "30 ngày"
   ],
@@ -48,6 +52,7 @@
   "expectedSources": [
    "Chính sách chăm sóc khách hàng – Chi nhánh Hà Nội"
   ],
+  "expectedClause": "Khảo sát hài lòng",
   "expectedText": [
    "4 tháng"
   ],
@@ -59,6 +64,7 @@
   "expectedSources": [
    "Chính sách chăm sóc khách hàng – Chi nhánh Hà Nội"
   ],
+  "expectedClause": "Giải quyết khiếu nại",
   "expectedText": [
    "7 ngày làm việc"
   ],
@@ -70,6 +76,7 @@
   "expectedSources": [
    "Quy trình xử lý sự cố công nghệ thông tin – Chi nhánh Đà Nẵng"
   ],
+  "expectedClause": "Trực sự cố",
   "expectedText": [
    "Ban Giám đốc chi nhánh"
   ],
@@ -81,6 +88,7 @@
   "expectedSources": [
    "Quy trình xử lý sự cố công nghệ thông tin – Chi nhánh Đà Nẵng"
   ],
+  "expectedClause": "Báo cáo sau sự cố",
   "expectedText": [
    "10 ngày làm việc"
   ],
@@ -92,6 +100,7 @@
   "expectedSources": [
    "Quy trình phê duyệt hợp đồng – Chi nhánh Hà Nội"
   ],
+  "expectedClause": "Thẩm quyền ký",
   "expectedText": [
    "Chủ tịch Hội đồng quản trị"
   ],
@@ -103,6 +112,7 @@
   "expectedSources": [
    "Quy trình phê duyệt hợp đồng – Chi nhánh Hà Nội"
   ],
+  "expectedClause": "Lưu bản gốc",
   "expectedText": [
    "Phòng Mua hàng"
   ],
@@ -114,6 +124,7 @@
   "expectedSources": [
    "Quy trình xử lý sự cố công nghệ thông tin – Chi nhánh Hà Nội"
   ],
+  "expectedClause": "Sự cố mức 1",
   "expectedText": [
    "20 phút"
   ],
@@ -125,6 +136,7 @@
   "expectedSources": [
    "Quy trình xử lý sự cố công nghệ thông tin – Chi nhánh Hà Nội"
   ],
+  "expectedClause": "Mục tiêu khôi phục",
   "expectedText": [
    "8 giờ"
   ],
@@ -136,6 +148,7 @@
   "expectedSources": [
    "Quy chế lương thưởng – Chi nhánh Hà Nội"
   ],
+  "expectedClause": "Phụ cấp điện thoại",
   "expectedText": [
    "300.000 đồng"
   ],
@@ -147,6 +160,7 @@
   "expectedSources": [
    "Quy chế lương thưởng – Chi nhánh Hà Nội"
   ],
+  "expectedClause": "Xét tăng lương",
   "expectedText": [
    "1 lần"
   ],
@@ -158,6 +172,7 @@
   "expectedSources": [
    "Chính sách phúc lợi – ban hành năm 2025"
   ],
+  "expectedClause": "Quà sinh nhật",
   "expectedText": [
    "600.000 đồng"
   ],
@@ -169,6 +184,7 @@
   "expectedSources": [
    "Chính sách phúc lợi – ban hành năm 2025"
   ],
+  "expectedClause": "Bảo hiểm sức khỏe",
   "expectedText": [
    "50.000.000 đồng"
   ],
@@ -180,6 +196,7 @@
   "expectedSources": [
    "Chính sách bảo mật thông tin – Chi nhánh Hà Nội"
   ],
+  "expectedClause": "Báo cáo lộ lọt",
   "expectedText": [
    "Phòng Kế toán"
   ],
@@ -191,6 +208,7 @@
   "expectedSources": [
    "Chính sách bảo mật thông tin – Chi nhánh Hà Nội"
   ],
+  "expectedClause": "Chu kỳ đổi mật khẩu",
   "expectedText": [
    "120 ngày"
   ],
@@ -202,6 +220,7 @@
   "expectedSources": [
    "Quy định làm việc từ xa – Chi nhánh Hà Nội"
   ],
+  "expectedClause": "Đăng ký",
   "expectedText": [
    "48 giờ"
   ],
@@ -213,6 +232,7 @@
   "expectedSources": [
    "Quy định làm việc từ xa – Chi nhánh Hà Nội"
   ],
+  "expectedClause": "Khung giờ trực tuyến",
   "expectedText": [
    "8 giờ 30 đến 11 giờ 30"
   ],
@@ -224,6 +244,7 @@
   "expectedSources": [
    "Quy định sử dụng email và dữ liệu – Chi nhánh TP. Hồ Chí Minh"
   ],
+  "expectedClause": "Chia sẻ dữ liệu",
   "expectedText": [
    "Phòng Công nghệ thông tin"
   ],
@@ -235,6 +256,7 @@
   "expectedSources": [
    "Quy định sử dụng email và dữ liệu – Chi nhánh TP. Hồ Chí Minh"
   ],
+  "expectedClause": "Dung lượng hộp thư",
   "expectedText": [
    "70 GB"
   ],
@@ -246,6 +268,7 @@
   "expectedSources": [
    "Quy định làm việc từ xa – Chi nhánh Đà Nẵng"
   ],
+  "expectedClause": "Khung giờ trực tuyến",
   "expectedText": [
    "13 giờ 30 đến 16 giờ 30"
   ],
@@ -257,6 +280,7 @@
   "expectedSources": [
    "Quy định làm việc từ xa – Chi nhánh Đà Nẵng"
   ],
+  "expectedClause": "Số ngày làm việc từ xa",
   "expectedText": [
    "1 ngày"
   ],
@@ -268,8 +292,9 @@
   "expectedSources": [
    "Quy định đánh giá hiệu suất – ban hành năm 2025"
   ],
+  "expectedClause": "Thang điểm",
   "expectedText": [
-   "4"
+   "4 mức"
   ],
   "type": "factual",
   "wave": 1
@@ -279,6 +304,7 @@
   "expectedSources": [
    "Quy định đánh giá hiệu suất – ban hành năm 2025"
   ],
+  "expectedClause": "Chu kỳ đánh giá",
   "expectedText": [
    "3 tháng"
   ],
@@ -290,6 +316,7 @@
   "expectedSources": [
    "Chính sách chăm sóc khách hàng – Chi nhánh TP. Hồ Chí Minh"
   ],
+  "expectedClause": "Giải quyết khiếu nại",
   "expectedText": [
    "9 ngày làm việc"
   ],
@@ -301,6 +328,7 @@
   "expectedSources": [
    "Chính sách chăm sóc khách hàng – Chi nhánh TP. Hồ Chí Minh"
   ],
+  "expectedClause": "Khảo sát hài lòng",
   "expectedText": [
    "1 tháng"
   ],
@@ -312,6 +340,7 @@
   "expectedSources": [
    "Quy trình xử lý sự cố công nghệ thông tin – Chi nhánh TP. Hồ Chí Minh"
   ],
+  "expectedClause": "Sự cố mức 1",
   "expectedText": [
    "5 phút"
   ],
@@ -323,6 +352,7 @@
   "expectedSources": [
    "Quy trình xử lý sự cố công nghệ thông tin – Chi nhánh TP. Hồ Chí Minh"
   ],
+  "expectedClause": "Sự cố mức 2",
   "expectedText": [
    "6 giờ"
   ],
@@ -334,6 +364,7 @@
   "expectedSources": [
    "Quy định sử dụng email và dữ liệu – Chi nhánh Hà Nội"
   ],
+  "expectedClause": "Tệp đính kèm",
   "expectedText": [
    "10 MB"
   ],
@@ -345,6 +376,7 @@
   "expectedSources": [
    "Quy định sử dụng email và dữ liệu – Chi nhánh Hà Nội"
   ],
+  "expectedClause": "Dung lượng hộp thư",
   "expectedText": [
    "30 GB"
   ],
@@ -356,6 +388,7 @@
   "expectedSources": [
    "Quy định quản lý tài sản – Chi nhánh Đà Nẵng"
   ],
+  "expectedClause": "Kiểm kê",
   "expectedText": [
    "3 lần"
   ],
@@ -367,6 +400,7 @@
   "expectedSources": [
    "Quy định quản lý tài sản – Chi nhánh Đà Nẵng"
   ],
+  "expectedClause": "Báo mất tài sản",
   "expectedText": [
    "40 giờ"
   ],
@@ -378,6 +412,7 @@
   "expectedSources": [
    "Quy định chi tiêu tiếp khách – ban hành năm 2025"
   ],
+  "expectedClause": "Phê duyệt trước",
   "expectedText": [
    "Phòng Chăm sóc khách hàng"
   ],
@@ -389,6 +424,7 @@
   "expectedSources": [
    "Quy định chi tiêu tiếp khách – ban hành năm 2025"
   ],
+  "expectedClause": "Quà tặng đối tác",
   "expectedText": [
    "1.750.000 đồng"
   ],
@@ -400,6 +436,7 @@
   "expectedSources": [
    "Quy định an toàn lao động – Chi nhánh Hà Nội"
   ],
+  "expectedClause": "Trang bị bảo hộ",
   "expectedText": [
    "6 tháng"
   ],
@@ -411,6 +448,7 @@
   "expectedSources": [
    "Quy định an toàn lao động – Chi nhánh Hà Nội"
   ],
+  "expectedClause": "Báo cáo tai nạn",
   "expectedText": [
    "20 giờ"
   ],
@@ -422,6 +460,7 @@
   "expectedSources": [
    "Quy chế lương thưởng – Chi nhánh Đà Nẵng"
   ],
+  "expectedClause": "Xét tăng lương",
   "expectedText": [
    "2 lần"
   ],
@@ -433,6 +472,7 @@
   "expectedSources": [
    "Quy chế lương thưởng – Chi nhánh Đà Nẵng"
   ],
+  "expectedClause": "Thưởng tháng 13",
   "expectedText": [
    "2,0 lần"
   ],
@@ -444,6 +484,7 @@
   "expectedSources": [
    "Sổ tay nhân viên – An Phát Logistics"
   ],
+  "expectedClause": "Chính sách chăm sóc khách hàng: Giải quyết khiếu nại",
   "expectedText": [
    "10 ngày làm việc"
   ],
@@ -455,6 +496,7 @@
   "expectedSources": [
    "Sổ tay nhân viên – An Phát Logistics"
   ],
+  "expectedClause": "Quy định quản lý tài sản: Kiểm kê",
   "expectedText": [
    "4 lần"
   ],
@@ -466,6 +508,7 @@
   "expectedSources": [
    "Sổ tay nhân viên – An Phát Logistics"
   ],
+  "expectedClause": "Chính sách phúc lợi: Bảo hiểm sức khỏe",
   "expectedText": [
    "150.000.000 đồng"
   ],
@@ -477,6 +520,7 @@
   "expectedSources": [
    "Sổ tay nhân viên – An Phát Logistics"
   ],
+  "expectedClause": "Quy trình mua sắm: Tạm ứng nhà cung cấp",
   "expectedText": [
    "15 %"
   ],
@@ -488,6 +532,7 @@
   "expectedSources": [
    "Sổ tay nhân viên – An Phát Logistics"
   ],
+  "expectedClause": "Quy trình mua sắm: Thẩm định nhà cung cấp",
   "expectedText": [
    "Phòng Mua hàng"
   ],
@@ -499,6 +544,7 @@
   "expectedSources": [
    "Sổ tay nhân viên – An Phát Logistics"
   ],
+  "expectedClause": "Quy định chi tiêu tiếp khách: Phê duyệt trước",
   "expectedText": [
    "Ban Giám đốc chi nhánh"
   ],
@@ -510,6 +556,7 @@
   "expectedSources": [
    "Quy chế lương thưởng – Chi nhánh TP. Hồ Chí Minh"
   ],
+  "expectedClause": "Thưởng tháng 13",
   "expectedText": [
    "0,5 lần"
   ],
@@ -521,6 +568,7 @@
   "expectedSources": [
    "Quy chế lương thưởng – Chi nhánh TP. Hồ Chí Minh"
   ],
+  "expectedClause": "Xét tăng lương",
   "expectedText": [
    "2 lần"
   ],
@@ -532,6 +580,7 @@
   "expectedSources": [
    "Nội quy lao động – ban hành năm 2024"
   ],
+  "expectedClause": "Nghỉ ốm",
   "expectedText": [
    "3 ngày"
   ],
@@ -543,6 +592,7 @@
   "expectedSources": [
    "Nội quy lao động – ban hành năm 2024"
   ],
+  "expectedClause": "Thử việc",
   "expectedText": [
    "45 ngày"
   ],
@@ -554,6 +604,7 @@
   "expectedSources": [
    "Chính sách chăm sóc khách hàng – Chi nhánh Đà Nẵng"
   ],
+  "expectedClause": "Tổng đài",
   "expectedText": [
    "7 giờ đến 22 giờ"
   ],
@@ -565,6 +616,7 @@
   "expectedSources": [
    "Chính sách chăm sóc khách hàng – Chi nhánh Đà Nẵng"
   ],
+  "expectedClause": "Phản hồi khiếu nại",
   "expectedText": [
    "4 giờ"
   ],
@@ -576,6 +628,7 @@
   "expectedSources": [
    "Quy định an toàn lao động – Chi nhánh TP. Hồ Chí Minh"
   ],
+  "expectedClause": "Khám sức khỏe",
   "expectedText": [
    "1 lần"
   ],
@@ -587,6 +640,7 @@
   "expectedSources": [
    "Quy định an toàn lao động – Chi nhánh TP. Hồ Chí Minh"
   ],
+  "expectedClause": "Phụ trách an toàn",
   "expectedText": [
    "Phòng Chăm sóc khách hàng"
   ],
@@ -598,6 +652,7 @@
   "expectedSources": [
    "Quy trình phê duyệt hợp đồng – Chi nhánh Đà Nẵng"
   ],
+  "expectedClause": "Gia hạn",
   "expectedText": [
    "55 ngày"
   ],
@@ -609,6 +664,7 @@
   "expectedSources": [
    "Quy trình phê duyệt hợp đồng – Chi nhánh Đà Nẵng"
   ],
+  "expectedClause": "Thẩm quyền ký",
   "expectedText": [
    "Tổng Giám đốc"
   ],
@@ -620,6 +676,7 @@
   "expectedSources": [
    "Sổ tay nhân viên – An Phát Software"
   ],
+  "expectedClause": "Quy trình mua sắm: Lưu hồ sơ",
   "expectedText": [
    "6 năm"
   ],
@@ -631,6 +688,7 @@
   "expectedSources": [
    "Sổ tay nhân viên – An Phát Software"
   ],
+  "expectedClause": "Quy trình xử lý sự cố công nghệ thông tin: Đường dây nóng",
   "expectedText": [
    "6425"
   ],
@@ -642,6 +700,7 @@
   "expectedSources": [
    "Sổ tay nhân viên – An Phát Software"
   ],
+  "expectedClause": "Quy chế đào tạo và phát triển: Cam kết làm việc",
   "expectedText": [
    "24 tháng"
   ],
@@ -653,6 +712,7 @@
   "expectedSources": [
    "Sổ tay nhân viên – An Phát Software"
   ],
+  "expectedClause": "Quy trình xử lý sự cố công nghệ thông tin: Sự cố mức 2",
   "expectedText": [
    "1 giờ"
   ],
@@ -664,6 +724,7 @@
   "expectedSources": [
    "Sổ tay nhân viên – An Phát Software"
   ],
+  "expectedClause": "Quy trình phê duyệt hợp đồng: Lưu bản gốc",
   "expectedText": [
    "Phòng Kiểm soát nội bộ"
   ],
@@ -675,6 +736,7 @@
   "expectedSources": [
    "Sổ tay nhân viên – An Phát Software"
   ],
+  "expectedClause": "Chính sách chăm sóc khách hàng: Phản hồi khiếu nại",
   "expectedText": [
    "10 giờ"
   ],
@@ -686,6 +748,7 @@
   "expectedSources": [
    "Chính sách bảo hành sản phẩm – ban hành năm 2024"
   ],
+  "expectedClause": "Thời hạn bảo hành thiết bị",
   "expectedText": [
    "36 tháng"
   ],
@@ -697,6 +760,7 @@
   "expectedSources": [
    "Chính sách bảo hành sản phẩm – ban hành năm 2024"
   ],
+  "expectedClause": "Đổi mới",
   "expectedText": [
    "30 ngày"
   ],
@@ -708,6 +772,7 @@
   "expectedSources": [
    "Quy chế công tác phí – Chi nhánh Hà Nội"
   ],
+  "expectedClause": "Phê duyệt chuyến công tác dài ngày",
   "expectedText": [
    "Phòng Pháp chế"
   ],
@@ -719,6 +784,7 @@
   "expectedSources": [
    "Quy chế công tác phí – Chi nhánh Hà Nội"
   ],
+  "expectedClause": "Hạn thanh toán",
   "expectedText": [
    "10 ngày làm việc"
   ],
@@ -730,6 +796,7 @@
   "expectedSources": [
    "Quy định an toàn lao động – Chi nhánh Đà Nẵng"
   ],
+  "expectedClause": "Trang bị bảo hộ",
   "expectedText": [
    "18 tháng"
   ],
@@ -741,6 +808,7 @@
   "expectedSources": [
    "Quy định an toàn lao động – Chi nhánh Đà Nẵng"
   ],
+  "expectedClause": "Diễn tập phòng cháy",
   "expectedText": [
    "2 lần"
   ],
@@ -752,6 +820,7 @@
   "expectedSources": [
    "Quy chế đào tạo và phát triển – Chi nhánh Đà Nẵng"
   ],
+  "expectedClause": "Đăng ký khóa học",
   "expectedText": [
    "ngày 15 tháng 12"
   ],
@@ -763,6 +832,7 @@
   "expectedSources": [
    "Quy chế đào tạo và phát triển – Chi nhánh Đà Nẵng"
   ],
+  "expectedClause": "Cam kết làm việc",
   "expectedText": [
    "36 tháng"
   ],
@@ -774,6 +844,7 @@
   "expectedSources": [
    "Quy định đánh giá hiệu suất – ban hành năm 2024"
   ],
+  "expectedClause": "Chu kỳ đánh giá",
   "expectedText": [
    "3 tháng"
   ],
@@ -785,8 +856,9 @@
   "expectedSources": [
    "Quy định đánh giá hiệu suất – ban hành năm 2024"
   ],
+  "expectedClause": "Thang điểm",
   "expectedText": [
-   "5"
+   "5 mức"
   ],
   "type": "factual",
   "wave": 2
@@ -796,6 +868,7 @@
   "expectedSources": [
    "Chính sách bảo mật thông tin – Chi nhánh Đà Nẵng"
   ],
+  "expectedClause": "Đào tạo an toàn thông tin",
   "expectedText": [
    "3 lần"
   ],
@@ -807,6 +880,7 @@
   "expectedSources": [
    "Chính sách bảo mật thông tin – Chi nhánh Đà Nẵng"
   ],
+  "expectedClause": "Độ dài mật khẩu",
   "expectedText": [
    "14 ký tự"
   ],
@@ -818,6 +892,7 @@
   "expectedSources": [
    "Chính sách phúc lợi – ban hành năm 2024"
   ],
+  "expectedClause": "Quà sinh nhật",
   "expectedText": [
    "500.000 đồng"
   ],
@@ -829,6 +904,7 @@
   "expectedSources": [
    "Chính sách phúc lợi – ban hành năm 2024"
   ],
+  "expectedClause": "Nghỉ thêm",
   "expectedText": [
    "2 ngày"
   ],
@@ -840,6 +916,7 @@
   "expectedSources": [
    "Chính sách bảo hành sản phẩm – ban hành năm 2025"
   ],
+  "expectedClause": "Phản hồi bảo hành",
   "expectedText": [
    "44 giờ"
   ],
@@ -851,6 +928,7 @@
   "expectedSources": [
    "Chính sách bảo hành sản phẩm – ban hành năm 2025"
   ],
+  "expectedClause": "Thời hạn bảo hành thiết bị",
   "expectedText": [
    "36 tháng"
   ],
@@ -862,6 +940,7 @@
   "expectedSources": [
    "Quy chế công tác phí – Chi nhánh TP. Hồ Chí Minh"
   ],
+  "expectedClause": "Công tác nước ngoài",
   "expectedText": [
    "22 ngày"
   ],
@@ -873,6 +952,7 @@
   "expectedSources": [
    "Quy chế công tác phí – Chi nhánh TP. Hồ Chí Minh"
   ],
+  "expectedClause": "Tiền thuê phòng nghỉ",
   "expectedText": [
    "700.000 đồng"
   ],
@@ -884,6 +964,7 @@
   "expectedSources": [
    "Quy định quản lý tài sản – Chi nhánh Hà Nội"
   ],
+  "expectedClause": "Khấu hao máy tính",
   "expectedText": [
    "4 năm"
   ],
@@ -895,6 +976,7 @@
   "expectedSources": [
    "Quy định quản lý tài sản – Chi nhánh Hà Nội"
   ],
+  "expectedClause": "Kiểm kê",
   "expectedText": [
    "3 lần"
   ],
@@ -906,6 +988,7 @@
   "expectedSources": [
    "Nội quy lao động – ban hành năm 2025"
   ],
+  "expectedClause": "Giờ làm việc",
   "expectedText": [
    "8 giờ"
   ],
@@ -917,6 +1000,7 @@
   "expectedSources": [
    "Nội quy lao động – ban hành năm 2025"
   ],
+  "expectedClause": "Đi muộn",
   "expectedText": [
    "200.000 đồng"
   ],
@@ -928,6 +1012,7 @@
   "expectedSources": [
    "Quy định làm việc từ xa – Chi nhánh TP. Hồ Chí Minh"
   ],
+  "expectedClause": "Khung giờ trực tuyến",
   "expectedText": [
    "8 giờ 30 đến 11 giờ 30"
   ],
@@ -939,6 +1024,7 @@
   "expectedSources": [
    "Quy định làm việc từ xa – Chi nhánh TP. Hồ Chí Minh"
   ],
+  "expectedClause": "Số ngày làm việc từ xa",
   "expectedText": [
    "2 ngày"
   ],
@@ -950,6 +1036,7 @@
   "expectedSources": [
    "Quy định sử dụng email và dữ liệu – Chi nhánh Đà Nẵng"
   ],
+  "expectedClause": "Sao lưu",
   "expectedText": [
    "hằng ngày"
   ],
@@ -961,6 +1048,7 @@
   "expectedSources": [
    "Quy định sử dụng email và dữ liệu – Chi nhánh Đà Nẵng"
   ],
+  "expectedClause": "Lưu trữ email",
   "expectedText": [
    "8 năm"
   ],
@@ -972,6 +1060,7 @@
   "expectedSources": [
    "Quy trình mua sắm – Chi nhánh Hà Nội"
   ],
+  "expectedClause": "Thẩm quyền phê duyệt",
   "expectedText": [
    "Phòng Kế toán"
   ],
@@ -983,6 +1072,7 @@
   "expectedSources": [
    "Quy trình mua sắm – Chi nhánh Hà Nội"
   ],
+  "expectedClause": "Tạm ứng nhà cung cấp",
   "expectedText": [
    "20 %"
   ],
@@ -994,6 +1084,7 @@
   "expectedSources": [
    "Quy trình mua sắm – Chi nhánh TP. Hồ Chí Minh"
   ],
+  "expectedClause": "Lưu hồ sơ",
   "expectedText": [
    "7 năm"
   ],
@@ -1005,6 +1096,7 @@
   "expectedSources": [
    "Quy trình mua sắm – Chi nhánh TP. Hồ Chí Minh"
   ],
+  "expectedClause": "Tạm ứng nhà cung cấp",
   "expectedText": [
    "45 %"
   ],
@@ -1016,6 +1108,7 @@
   "expectedSources": [
    "Chính sách bảo mật thông tin – Chi nhánh TP. Hồ Chí Minh"
   ],
+  "expectedClause": "Chu kỳ đổi mật khẩu",
   "expectedText": [
    "180 ngày"
   ],
@@ -1027,6 +1120,7 @@
   "expectedSources": [
    "Chính sách bảo mật thông tin – Chi nhánh TP. Hồ Chí Minh"
   ],
+  "expectedClause": "Báo cáo lộ lọt",
   "expectedText": [
    "Phòng Kế toán"
   ],
@@ -1038,6 +1132,7 @@
   "expectedSources": [
    "Quy chế đào tạo và phát triển – Chi nhánh Hà Nội"
   ],
+  "expectedClause": "Đăng ký khóa học",
   "expectedText": [
    "ngày 1 tháng 12"
   ],
@@ -1049,6 +1144,7 @@
   "expectedSources": [
    "Quy chế đào tạo và phát triển – Chi nhánh Hà Nội"
   ],
+  "expectedClause": "Giờ đào tạo tối thiểu",
   "expectedText": [
    "52 giờ"
   ],
@@ -1060,6 +1156,7 @@
   "expectedSources": [
    "Quy chế đào tạo và phát triển – Chi nhánh TP. Hồ Chí Minh"
   ],
+  "expectedClause": "Hỗ trợ học phí",
   "expectedText": [
    "40 %"
   ],
@@ -1071,6 +1168,7 @@
   "expectedSources": [
    "Quy chế đào tạo và phát triển – Chi nhánh TP. Hồ Chí Minh"
   ],
+  "expectedClause": "Cam kết làm việc",
   "expectedText": [
    "30 tháng"
   ],
@@ -1082,6 +1180,7 @@
   "expectedSources": [
    "Quy chế công tác phí – Chi nhánh Đà Nẵng"
   ],
+  "expectedClause": "Hạn thanh toán",
   "expectedText": [
    "11 ngày làm việc"
   ],
@@ -1093,6 +1192,7 @@
   "expectedSources": [
    "Quy chế công tác phí – Chi nhánh Đà Nẵng"
   ],
+  "expectedClause": "Tiền thuê phòng nghỉ",
   "expectedText": [
    "500.000 đồng"
   ],
@@ -1104,6 +1204,7 @@
   "expectedSources": [
    "Quy trình mua sắm – Chi nhánh Đà Nẵng"
   ],
+  "expectedClause": "Thẩm định nhà cung cấp",
   "expectedText": [
    "Phòng Kiểm soát nội bộ"
   ],
@@ -1115,6 +1216,7 @@
   "expectedSources": [
    "Quy trình mua sắm – Chi nhánh Đà Nẵng"
   ],
+  "expectedClause": "Báo giá cạnh tranh",
   "expectedText": [
    "95.000.000 đồng"
   ],
@@ -1126,6 +1228,7 @@
   "expectedSources": [
    "Quy định chi tiêu tiếp khách – ban hành năm 2024"
   ],
+  "expectedClause": "Hóa đơn",
   "expectedText": [
    "5 ngày làm việc"
   ],
@@ -1137,6 +1240,7 @@
   "expectedSources": [
    "Quy định chi tiêu tiếp khách – ban hành năm 2024"
   ],
+  "expectedClause": "Định mức tiếp khách",
   "expectedText": [
    "700.000 đồng"
   ],
@@ -1148,6 +1252,7 @@
   "expectedSources": [
    "Nội quy lao động – ban hành năm 2025"
   ],
+  "expectedClause": "Nghỉ phép năm",
   "expectedText": [
    "12 ngày"
   ],
@@ -1159,6 +1264,7 @@
   "expectedSources": [
    "Nội quy lao động – ban hành năm 2025"
   ],
+  "expectedClause": "Đi muộn",
   "expectedText": [
    "200.000 đồng"
   ],
@@ -1170,6 +1276,7 @@
   "expectedSources": [
    "Chính sách phúc lợi – ban hành năm 2025"
   ],
+  "expectedClause": "Du lịch",
   "expectedText": [
    "4.500.000 đồng"
   ],
@@ -1181,6 +1288,7 @@
   "expectedSources": [
    "Chính sách phúc lợi – ban hành năm 2025"
   ],
+  "expectedClause": "Quà sinh nhật",
   "expectedText": [
    "600.000 đồng"
   ],
@@ -1192,6 +1300,7 @@
   "expectedSources": [
    "Quy định chi tiêu tiếp khách – ban hành năm 2025"
   ],
+  "expectedClause": "Quà tặng đối tác",
   "expectedText": [
    "1.750.000 đồng"
   ],
@@ -1203,6 +1312,7 @@
   "expectedSources": [
    "Quy định chi tiêu tiếp khách – ban hành năm 2025"
   ],
+  "expectedClause": "Phê duyệt trước",
   "expectedText": [
    "Phòng Chăm sóc khách hàng"
   ],
@@ -1214,8 +1324,9 @@
   "expectedSources": [
    "Quy định đánh giá hiệu suất – ban hành năm 2025"
   ],
+  "expectedClause": "Thang điểm",
   "expectedText": [
-   "4"
+   "4 mức"
   ],
   "type": "version",
   "wave": 1
@@ -1225,6 +1336,7 @@
   "expectedSources": [
    "Quy định đánh giá hiệu suất – ban hành năm 2025"
   ],
+  "expectedClause": "Khiếu nại kết quả",
   "expectedText": [
    "6 ngày"
   ],
@@ -1236,6 +1348,7 @@
   "expectedSources": [
    "Chính sách bảo hành sản phẩm – ban hành năm 2025"
   ],
+  "expectedClause": "Phản hồi bảo hành",
   "expectedText": [
    "44 giờ"
   ],
@@ -1247,6 +1360,7 @@
   "expectedSources": [
    "Chính sách bảo hành sản phẩm – ban hành năm 2025"
   ],
+  "expectedClause": "Thời hạn bảo hành phần mềm",
   "expectedText": [
    "6 tháng"
   ],

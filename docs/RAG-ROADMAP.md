@@ -22,16 +22,24 @@ Mục tiêu: câu hỏi tiếng Việt tự nhiên tìm đúng đoạn, không t
 
 - [x] **1.1 Task type cho embedding** — `RETRIEVAL_DOCUMENT` cho đoạn văn, `RETRIEVAL_QUERY`
   cho câu hỏi. Tự rơi về chế độ không có task type nếu model không hỗ trợ.
+  `gemini-embedding-2` bỏ qua task type mà đọc nhiệm vụ trong chính văn bản: đoạn là
+  `title: … | text: …`, câu hỏi là `task: search result | query: …`. Vector của đoạn luôn gồm
+  tiêu đề tài liệu, vì phần lớn đoạn không tự nói mình thuộc chi nhánh hay năm nào.
+  Đổi model hoặc cách tạo vector xong thì chạy `npm run rag:reembed -- --apply` (chỉ thay vector,
+  không trích xuất lại đồ thị).
 - [x] **1.2 Index vector dùng được** — `vector(3072)` vượt giới hạn 2000 chiều của HNSW.
   Dùng expression index `hnsw ((embedding::halfvec(3072)) halfvec_cosine_ops)` và truy vấn
   bằng đúng biểu thức đó → không phải đổi cột, không phải embed lại.
-- [x] **1.3 Tìm kiếm từ khoá cho tiếng Việt**
-  - Cột `search_vector tsvector` sinh tự động từ `unaccent(content)` + index GIN.
-  - Truy vấn dạng OR (`|`) thay cho AND của `websearch_to_tsquery`; xếp hạng `ts_rank_cd`.
-  - Bỏ dấu cả hai phía → gõ không dấu vẫn khớp.
-- [x] **1.4 Gộp điểm bằng Reciprocal Rank Fusion** thay cho cộng thẳng `ts_rank` + cosine.
-- [x] **1.5 Ngưỡng liên quan** — loại đoạn có cosine thấp (`RAG_MIN_SIMILARITY`) trừ khi
-  đoạn đó cũng khớp từ khoá. Không còn đoạn nào → trả lời "không tìm thấy", không gọi LLM.
+- [x] **1.3 Tìm kiếm từ khoá cho tiếng Việt** — BM25 trên tiêu đề + nội dung, trong bộ nhớ
+  (`src/lib/rag/bm25.ts`).
+  - Tính theo âm tiết và cặp âm tiết liền nhau; bỏ dấu cả hai phía → gõ không dấu vẫn khớp.
+  - Tự nạp lại tài liệu nào vừa được thêm, sửa, xoá, kể cả bởi worker.
+  - Thay cho `ts_rank_cd` của PostgreSQL, vốn coi "quy định" (tài liệu nào cũng có) nặng như
+    "lưu trú". Cột `search_vector` vẫn còn trong CSDL nhưng không dùng nữa.
+- [x] **1.4 Gộp hai thứ hạng bằng Reciprocal Rank Fusion**, trọng số bằng nhau.
+- [x] **1.5 Ngưỡng liên quan** — loại đoạn có cosine thấp (`RAG_MIN_SIMILARITY`) trừ khi tìm từ khoá
+  thấy trong đó ít nhất 25% câu hỏi (từ hiếm tính nặng hơn). Không còn đoạn nào → trả lời
+  "không tìm thấy", không gọi LLM.
 - [x] **1.6 Chỉ truy hồi tài liệu `completed`** — tránh lọt đoạn của tài liệu đang xử lý / lỗi.
 - [x] **1.7 Trích dẫn trung thực** — model không trích `[#n]` nào → không gắn nguồn nào;
   loại bỏ số tham chiếu không tồn tại.
@@ -75,9 +83,11 @@ Migration: `npm run db:rag-upgrade` (idempotent, chạy được nhiều lần).
 ## Giai đoạn 4 — Trải nghiệm hỏi đáp
 
 - [x] **4.1 Streaming (SSE)** — chữ hiện dần, bỏ timeout 30 s cứng, nút **Dừng**.
-- [x] **4.2 Rerank** — lấy ~24 ứng viên, LLM nhẹ chấm điểm 0–3, giữ top 6
-  (`RAG_RERANK=true`). Lỗi rerank → dùng thứ tự RRF.
-- [x] **4.3 Gom đoạn trùng** — bỏ đoạn gần giống nhau trong cùng kết quả.
+- [x] **4.2 Rerank** — lấy ~24 ứng viên, LLM nhẹ đọc trọn từng đoạn và chấm điểm 0–3, giữ top 6
+  (`RAG_RERANK=true`). Đoạn LLM quên chấm giữ nguyên chỗ. Model chính lỗi, hết lượt hoặc quá 5 s
+  chưa xong thì hỏi thêm model kế tiếp trong `GEMINI_BACKGROUND_MODELS`; quá 10 s → dùng thứ tự RRF.
+- [x] **4.3 Gom đoạn trùng** — bỏ đoạn gần giống nhau trong cùng một tài liệu. Giữa hai tài liệu
+  thì giữ cả hai: quy định của hai chi nhánh có khi chỉ khác nhau một con số.
 
 ## Giai đoạn 5 — Đo lường
 
@@ -85,12 +95,13 @@ Migration: `npm run db:rag-upgrade` (idempotent, chạy được nhiều lần).
   chunk + điểm (`messages.retrieval`).
 - [x] **5.2 Phản hồi 👍/👎** — `messages.feedback`, API `PATCH /api/chat/messages/:id`.
 - [x] **5.3 Script đánh giá** — `npm run eval:rag` đọc `eval/questions.json`,
-  đo hit@k theo tài liệu kỳ vọng.
+  đo hit@k theo tài liệu, điều khoản và giá trị kỳ vọng. Vector câu hỏi được giữ trong
+  `eval/vectors.jsonl` nên chạy lại không tốn hạn mức; `--no-rerank` đo riêng phần tìm kiếm.
 
 ## Giai đoạn 6 — Ổn định khi chạy thật (phát hiện qua kiểm thử end-to-end)
 
-- [x] **6.1 Lọc từ khoá chặt hơn** — tìm kiếm OR khiến một từ phổ biến ("liên quan") kéo đoạn
-  không liên quan vào. Đoạn chỉ khớp từ khoá phải chứa ≥ 50% từ của câu hỏi hoặc một cụm ≥ 3 từ.
+- [x] **6.1 Lọc từ khoá chặt hơn** — một từ phổ biến ("liên quan") không được kéo đoạn không
+  liên quan vào; nay lọc theo độ phủ có tính độ hiếm của từ (mục 1.5).
 - [x] **6.2 Neo4j không bắt buộc** — mất kết nối Neo4j không còn làm tài liệu "failed";
   kiểm tra kết nối trước khi trích xuất (không tốn lượt LLM), truy hồi bỏ qua graph 5 phút.
 - [x] **6.3 Timeout & ngắt mạch model** — timeout 20 s (tới phản hồi đầu) cho model trả lời, 10 s cho
@@ -129,7 +140,7 @@ do Neon ở us-east (cân nhắc region gần hơn).
 
 | Biến | Mặc định | Ý nghĩa |
 |---|---|---|
-| `EMBED_TASK_TYPES` | `true` | Gửi task type cho embedding |
+| `EMBED_TASK_TYPES` | `true` | Gửi task type cho embedding (`gemini-embedding-2` không dùng) |
 | `RAG_MIN_SIMILARITY` | `0.45` | Ngưỡng cosine tối thiểu |
 | `RAG_TOP_K` | `6` | Số đoạn đưa vào prompt |
 | `RAG_RERANK` | `true` | Bật rerank bằng LLM |
@@ -149,8 +160,8 @@ do Neon ở us-east (cân nhắc region gần hơn).
    (`db:push` chạy trước sẽ lỗi vì cột sinh tự động cần `immutable_unaccent`.)
 2. `npm run db:push` — đồng bộ phần còn lại; lẽ ra không còn thay đổi nào.
 3. Khởi động lại worker (`npm run worker`) và dev server.
-4. Tài liệu cũ vẫn tìm được ngay (cột `search_vector` tự sinh cho dữ liệu cũ). Bấm "Xử lý lại"
-   để có chia đoạn mới, số trang PDF và embedding có task type.
+4. Tài liệu cũ vẫn tìm được ngay. Chạy `npm run rag:reembed -- --apply` để tạo lại vector kiểu cũ;
+   chỉ bấm "Xử lý lại" khi cần chia đoạn lại hoặc trích xuất lại đồ thị.
 5. Đánh giá: copy `eval/questions.example.json` → `eval/questions.json`, điền câu hỏi thật,
    chạy `npm run eval:rag`.
 
@@ -166,9 +177,11 @@ migration chưa được áp dụng.
 
 ## Giai đoạn 8 — Khớp với đề cương đồ án
 
-- [x] **8.1 Định tuyến 3 chiến lược thật** (đóng góp 1) — `vector` (ngữ nghĩa + từ khoá),
-  `graph` (đồ thị trọng số ×2), `hybrid` (×1). Bộ phân loại theo luật trên dạng câu hỏi
-  (tra cứu sự kiện ↔ quan hệ/tổng hợp), chuẩn hoá Unicode NFC. Có `mode` ép cấu hình để thí nghiệm.
+- [x] **8.1 Định tuyến 3 chiến lược thật** (đóng góp 1) — bộ phân loại theo luật trên dạng câu hỏi
+  (tra cứu sự kiện ↔ quan hệ/tổng hợp), chuẩn hoá Unicode NFC. Mọi route tìm đoạn bằng ngữ nghĩa +
+  từ khoá; `graph` và `hybrid` đưa thêm thực thể, quan hệ và cộng đồng của đồ thị vào ngữ cảnh trả lời.
+  Đồ thị không còn góp thứ hạng đoạn: trên 114 câu nó không tìm thêm được đoạn đúng nào mà đẩy đoạn
+  đúng xuống. Khi ép `mode` để thí nghiệm, đoạn do đồ thị tìm được nối vào cuối danh sách ứng viên.
 - [x] **8.2 Đồ thị nối được nhiều tài liệu** — trước đây mỗi thực thể là node riêng theo đoạn,
   không có cạnh giữa các đoạn ⇒ duyệt đồ thị không ra khỏi một đoạn. Nay có node `Concept`
   dùng chung (`INSTANCE_OF`); duyệt: thực thể khớp (0 bước) → cùng khái niệm ở đoạn/tài liệu khác
@@ -187,7 +200,9 @@ migration chưa được áp dụng.
   `npm run test:graph` (đồ thị không mất dữ liệu khi xoá, chạy lại, LLM hoặc Neo4j hỏng; cần
   `docker compose -f docker-compose.test.yml up -d --wait` trước).
 
-Kết quả hiện tại (1 tài liệu thật, 15 câu hỏi — quá nhỏ để kết luận về graph):
+Kết quả trên 114 câu (28/12/2026): `docs/KIEM-THU-HIEU-NANG.md`, mục 5.
+
+Kết quả đầu tiên, với cách tìm cũ (1 tài liệu thật, 15 câu hỏi — quá nhỏ để kết luận về graph):
 
 | Cấu hình | hit@1 | hit@3 | MRR |
 |---|---|---|---|
