@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useState } from "react";
+import { FormEvent, useState, type CSSProperties } from "react";
 import { signIn } from "next-auth/react";
 import { useRouter, useSearchParams } from "next/navigation";
 
@@ -19,6 +19,16 @@ function errorMessage(code: string | null) {
   }
   return code ? "Không đăng nhập được. Thử lại hoặc liên hệ quản trị viên." : "";
 }
+
+/** What an office shelf holds; nothing of the real library shows before sign-in. */
+const FILES: Array<[label: string, colour: number, thick: number]> = [
+  ["Nội quy lao động", 1, 7.5],
+  ["Quy chế lương thưởng", 2, 9],
+  ["Công tác phí", 3, 6.5],
+  ["Mua sắm, tài sản", 4, 8],
+  ["An toàn thông tin", 5, 7],
+  ["Đào tạo", 8, 6],
+];
 
 export function LoginForm({ googleEnabled }: { googleEnabled: boolean }) {
   const router = useRouter();
@@ -42,58 +52,57 @@ export function LoginForm({ googleEnabled }: { googleEnabled: boolean }) {
       setError("Email hoặc mật khẩu không đúng.");
       return;
     }
-    router.push("/documents");
+    router.push("/dashboard");
     router.refresh();
   }
 
   return (
-    <div className="grid min-h-screen lg:grid-cols-[1.05fr_0.95fr]">
-      <section className="relative hidden flex-col justify-between overflow-hidden bg-[var(--forest)] px-12 py-12 text-[#f4eadc] lg:flex">
-        <div
-          aria-hidden
-          className="pointer-events-none absolute inset-0 opacity-30"
-          style={{
-            backgroundImage:
-              "repeating-linear-gradient(90deg, transparent, transparent 48px, rgba(244,234,220,0.08) 49px)",
-          }}
-        />
-        <p className="relative kicker text-[#e7c4b0]">Kho nội bộ</p>
-        <div className="relative max-w-lg">
-          <p className="display-title text-5xl leading-[1.12]">
-            Đọc tài liệu công ty như đọc một cuốn sổ tay, không như nói chuyện với chatbot.
-          </p>
-          <p className="mt-6 max-w-md text-sm leading-7 text-[#d7cbb8]">
-            Câu trả lời luôn kèm nguồn. Tài khoản do quản trị viên cấp — đăng nhập
-            bằng email nội bộ hoặc Google nếu công ty bật.
+    <div className="grid min-h-dvh grid-rows-[auto_1fr] lg:grid-cols-[1.15fr_1fr] lg:grid-rows-1">
+      <section className="spine flex flex-col justify-between overflow-hidden py-8 lg:pb-0 lg:pt-14">
+        <div className="px-6 lg:px-14">
+          <p className="spine-label inline-block px-4 py-2.5 text-lg">Knowledge OS</p>
+          <p className="display-title mt-6 max-w-[17ch] text-[28px] text-white lg:mt-10 lg:text-[44px]">
+            Hỏi quy định của công ty, xem ngay điều khoản gốc.
           </p>
         </div>
-        <p className="relative text-xs tracking-[0.18em] uppercase text-[#c4b49a]">
-          Knowledge OS · Vector + Graph
-        </p>
+        <div aria-hidden className="mt-8 hidden overflow-hidden lg:block">
+          <div className="shelf overflow-hidden border-[#dfe3ec] px-14">
+            {FILES.map(([label, colour, thick]) => (
+              <span
+                key={label}
+                className="box-file h-80"
+                style={{ "--file": `var(--file-${colour})`, "--thick": `${thick}rem` } as CSSProperties}
+              >
+                <span className="box-file-label flex min-h-24 items-center justify-center">{label}</span>
+                <span className="box-file-ring" />
+              </span>
+            ))}
+          </div>
+          <div className="h-16 bg-black/20" />
+        </div>
       </section>
-      <section className="flex items-center justify-center px-6 py-12">
-        <form onSubmit={onSubmit} className="w-full max-w-md">
-          <p className="kicker">Cổng vào</p>
-          <h1 className="display-title mt-2 text-4xl">Đăng nhập</h1>
-          <p className="mt-3 mb-8 text-sm leading-6 text-[var(--text-secondary)]">
-            Dùng email do quản trị viên cấp. Lần đầu với Google sẽ chờ phê duyệt.
-          </p>
-          <label className="mb-1 block text-xs font-semibold uppercase tracking-[0.14em] text-[var(--text-secondary)]">
+
+      <section className="flex items-start justify-center px-6 py-10 lg:items-center">
+        <form onSubmit={onSubmit} className="w-full max-w-sm">
+          <h1 className="display-title text-3xl">Đăng nhập</h1>
+          <label htmlFor="email" className="mb-1.5 mt-8 block text-sm font-semibold">
             Email
           </label>
           <input
-            className="field mb-4"
+            id="email"
+            className="field"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             type="email"
             autoComplete="username"
             required
           />
-          <label className="mb-1 block text-xs font-semibold uppercase tracking-[0.14em] text-[var(--text-secondary)]">
+          <label htmlFor="password" className="mb-1.5 mt-5 block text-sm font-semibold">
             Mật khẩu
           </label>
           <input
-            className="field mb-5"
+            id="password"
+            className="field"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             type="password"
@@ -101,22 +110,26 @@ export function LoginForm({ googleEnabled }: { googleEnabled: boolean }) {
             required
           />
           {error ? (
-            <p className="mb-4 border border-[var(--danger)] bg-[var(--danger-light)] px-3 py-2 text-sm text-[var(--danger)]">
+            <p role="alert" className="mt-5 border-2 border-(--danger) bg-(--danger-light) px-3 py-2 text-sm">
               {error}
             </p>
           ) : null}
-          <button disabled={loading} className="btn-primary w-full">
-            {loading ? "Đang mở sổ..." : "Vào hệ thống"}
+          <button disabled={loading} className="btn-primary mt-6 min-h-11 w-full">
+            {loading ? "Đang đăng nhập…" : "Đăng nhập"}
           </button>
           {googleEnabled ? (
             <button
               type="button"
-              className="btn-ghost mt-3 w-full"
-              onClick={() => signIn("google", { callbackUrl: "/documents" })}
+              className="btn-ghost mt-3 min-h-11 w-full"
+              onClick={() => signIn("google", { callbackUrl: "/dashboard" })}
             >
-              Đăng nhập Google
+              Đăng nhập bằng Google
             </button>
           ) : null}
+          <p className="mt-6 text-sm text-(--text-secondary)">
+            Tài khoản do quản trị viên cấp.
+            {googleEnabled ? " Đăng nhập bằng Google lần đầu sẽ phải chờ duyệt." : ""}
+          </p>
         </form>
       </section>
     </div>

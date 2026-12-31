@@ -1,71 +1,28 @@
 "use client";
 
-import Link from "next/link";
-import { FormEvent, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useState, useTransition, type FormEvent, type ReactNode } from "react";
+import { FileSpreadsheet, RefreshCw, Search, UserPlus } from "lucide-react";
+import { useFileStyle } from "@/components/file-colours";
+import { Modal } from "@/components/modal";
 import type { AiStatus } from "@/lib/ai-status";
-import { AdminTabs } from "./admin-tabs";
-import {
-  AlertCircle,
-  AlertTriangle,
-  Building2,
-  Check,
-  Clock3,
-  Cpu,
-  FileSpreadsheet,
-  Plus,
-  RefreshCw,
-  Search,
-  ShieldCheck,
-  UserPlus,
-  Users,
-  X,
-} from "lucide-react";
+import { fold } from "@/lib/utils";
 
 type Role = "admin" | "manager" | "employee" | "guest";
-type LoginMethod = "google" | "password";
-type ApprovalStatus = "pending" | "approved" | "rejected";
 
-type AdminUser = {
+type User = {
   id: string;
   name: string;
   email: string;
   role: Role;
   active: boolean;
-  approvalStatus: ApprovalStatus;
+  approvalStatus: "pending" | "approved" | "rejected";
   departmentId: string | null;
-  departmentName: string | null;
 };
 
-type Department = { id: string; name: string; slug: string };
+type Department = { id: string; name: string };
 
-type AdminPayload = {
-  users: AdminUser[];
-  departments: Department[];
-  duplicates: Array<{
-    leftSourceId: string;
-    leftTitle: string;
-    rightSourceId: string;
-    rightTitle: string;
-    similarity: number;
-    chunkPairs: number;
-    status: "open" | "resolved" | "dismissed";
-  }>;
-  conflicts: Array<{
-    id: string;
-    leftSourceId: string;
-    leftTitle: string;
-    rightSourceId: string;
-    rightTitle: string;
-    subject: string | null;
-    attribute: string | null;
-    leftText: string;
-    rightText: string;
-    reason: string | null;
-    status: "open" | "resolved" | "dismissed";
-  }>;
-};
-
-type RosterImportRow = {
+type RosterRow = {
   line: number;
   name: string;
   email: string;
@@ -74,971 +31,579 @@ type RosterImportRow = {
   message: string;
 };
 
-type UserFilter = "all" | "pending" | "approved" | "locked";
-
-const ROLE_LABEL: Record<Role, string> = {
-  admin: "Quản trị",
+const ROLES: Record<Role, string> = {
+  admin: "Quản trị viên",
   manager: "Quản lý",
   employee: "Nhân viên",
   guest: "Khách",
 };
 
-const USER_FILTERS: { id: UserFilter; label: string }[] = [
-  { id: "all", label: "Tất cả" },
-  { id: "pending", label: "Chờ duyệt" },
-  { id: "approved", label: "Đã duyệt" },
-  { id: "locked", label: "Đã khóa" },
-];
+const STATES = {
+  pending: { label: "Chờ duyệt", colour: "" },
+  active: { label: "Đang dùng", colour: "text-(--success)" },
+  locked: { label: "Đã khóa", colour: "text-(--danger)" },
+  rejected: { label: "Đã từ chối", colour: "text-(--danger)" },
+};
+const stateOf = (user: User) => (user.approvalStatus !== "approved" ? user.approvalStatus : user.active ? "active" : "locked");
 
-function approvalLabel(user: AdminUser) {
-  if (user.approvalStatus === "pending") return "Chờ duyệt";
-  if (user.approvalStatus === "rejected") return "Đã từ chối";
-  return user.active ? "Đang hoạt động" : "Đã khóa";
+const FILTERS = [
+  { value: "all", label: "Tất cả" },
+  { value: "active", label: "Đang dùng" },
+  { value: "closed", label: "Đã khóa, từ chối" },
+] as const;
+type Filter = (typeof FILTERS)[number]["value"];
+const passes = (user: User, filter: Filter) => filter === "all" || (stateOf(user) === "active") === (filter === "active");
+
+function RoleSelect({ label, ...select }: { label: string } & React.ComponentProps<"select">) {
+  return (
+    <select aria-label={label} className="field py-1.5 text-sm font-normal" {...select}>
+      {Object.entries(ROLES).map(([value, name]) => (
+        <option key={value} value={value}>
+          {name}
+        </option>
+      ))}
+    </select>
+  );
 }
 
-function approvalStyle(user: AdminUser) {
-  if (user.approvalStatus === "pending") {
-    return "bg-(--warning-light) text-(--warning) ring-(--warning)/30";
-  }
-  if (user.approvalStatus === "rejected" || !user.active) {
-    return "bg-(--danger-light) text-(--danger) ring-(--danger)/15";
-  }
-  return "bg-(--success-light) text-(--success) ring-(--success)/15";
+function DepartmentSelect({ label, departments, ...select }: { label: string; departments: Department[] } & React.ComponentProps<"select">) {
+  return (
+    <select aria-label={label} className="field py-1.5 text-sm font-normal" {...select}>
+      <option value="">Không thuộc phòng ban</option>
+      {departments.map((department) => (
+        <option key={department.id} value={department.id}>
+          {department.name}
+        </option>
+      ))}
+    </select>
+  );
 }
 
-export default function AdminPage({
-  initialData,
-  ai,
-}: {
-  initialData: AdminPayload;
-  ai: AiStatus;
-}) {
-  const [data, setData] = useState<AdminPayload | null>(initialData);
-  const [staleDocuments, setStaleDocuments] = useState(ai.staleDocuments);
-  const [reprocessingAll, setReprocessingAll] = useState(false);
+const Labelled = ({ label, children }: { label: string; children: ReactNode }) => (
+  <label className="block text-sm font-semibold">
+    <span className="mb-1.5 block">{label}</span>
+    {children}
+  </label>
+);
+
+export default function AdminClient({ users, departments, ai }: { users: User[]; departments: Department[]; ai: AiStatus }) {
+  const router = useRouter();
+  const fileStyle = useFileStyle();
+  const [sending, setSending] = useState(false);
+  const [refreshing, startRefresh] = useTransition();
+  const busy = sending || refreshing;
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [userFilter, setUserFilter] = useState<UserFilter>("all");
+  const [notice, setNotice] = useState<ReactNode>(null);
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<Filter>("all");
+  const [open, setOpen] = useState<"user" | "roster" | null>(null);
+  const [withPassword, setWithPassword] = useState(false);
+  const [roster, setRoster] = useState<{ file: File; rows: RosterRow[]; ready: number } | null>(null);
 
-  const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
-  const [role, setRole] = useState<Role>("employee");
-  const [loginMethod, setLoginMethod] = useState<LoginMethod>("google");
-  const [departmentId, setDepartmentId] = useState("");
-  const [password, setPassword] = useState("");
-  const [deptName, setDeptName] = useState("");
-
-  const [rosterFile, setRosterFile] = useState<File | null>(null);
-  const [rosterRows, setRosterRows] = useState<RosterImportRow[]>([]);
-  const [rosterReadyCount, setRosterReadyCount] = useState(0);
-
-  const openConflicts = (data?.conflicts ?? []).filter((c) => c.status === "open").length;
-  const openDuplicates = (data?.duplicates ?? []).filter((d) => d.status === "open").length;
-
-  async function load() {
-    const response = await fetch("/api/admin");
-    const json = await response.json();
-    if (!response.ok) throw new Error(json.error ?? "Không tải được dữ liệu quản trị.");
-    setData(json);
+  /** Sends a change and shows the new state of the page; null if it was refused. */
+  async function send<T>(url: string, method: "POST" | "PATCH", body: object, failure: string): Promise<T | null> {
+    setSending(true);
+    setError("");
+    setNotice(null);
+    try {
+      const response = await fetch(url, {
+        method,
+        ...(body instanceof FormData ? { body } : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+      });
+      const json = await response.json();
+      if (!response.ok) throw new Error(json.error ?? failure);
+      startRefresh(() => router.refresh());
+      return json;
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : failure);
+      return null;
+    } finally {
+      setSending(false);
+    }
   }
 
-  async function createUser(event: FormEvent) {
+  const passwordNotice = (email: string, password: string) => (
+    <>
+      Mật khẩu tạm của {email}: <code className="select-all bg-(--marker) px-1.5 py-0.5 font-semibold">{password}</code>. Hãy chép lại
+      ngay, mật khẩu chỉ hiện một lần.
+    </>
+  );
+
+  async function patchUser(user: User, change: Partial<User> & { resetPassword?: boolean }) {
+    const json = await send<{ tempPassword?: string }>(`/api/admin/users/${user.id}`, "PATCH", change, "Không cập nhật được tài khoản.");
+    if (json?.tempPassword) setNotice(passwordNotice(user.email, json.tempPassword));
+  }
+
+  async function createUser(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setSaving(true);
-    setError("");
-    setNotice("");
-    try {
-      const response = await fetch("/api/admin/users", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name,
-          email,
-          role,
-          departmentId: departmentId || null,
-          loginMethod,
-          ...(loginMethod === "password" && password ? { password } : {}),
-        }),
-      });
-      const json = await response.json();
-      if (!response.ok) throw new Error(json.error ?? "Không tạo được tài khoản.");
-      setNotice(
-        json.tempPassword
-          ? `Đã tạo ${json.user.email}. Mật khẩu tạm: ${json.tempPassword} (chỉ hiển thị một lần).`
-          : `Đã tạo ${json.user.email}. Người dùng đăng nhập bằng Google với email này.`,
-      );
-      setName("");
-      setEmail("");
-      setPassword("");
-      setRole("employee");
-      setLoginMethod("google");
-      await load();
-    } catch (requestError) {
-      setError(
-        requestError instanceof Error
-          ? requestError.message
-          : "Không tạo được tài khoản.",
-      );
-    } finally {
-      setSaving(false);
-    }
+    const { departmentId, password, ...form } = Object.fromEntries(new FormData(event.currentTarget)) as Record<string, string>;
+    const json = await send<{ user: User; tempPassword?: string }>(
+      "/api/admin/users",
+      "POST",
+      { ...form, departmentId: departmentId || null, ...(password ? { password } : {}) },
+      "Không tạo được tài khoản.",
+    );
+    if (!json) return;
+    setOpen(null);
+    setNotice(
+      json.tempPassword
+        ? passwordNotice(json.user.email, json.tempPassword)
+        : `Đã tạo tài khoản ${json.user.email}. Người dùng đăng nhập bằng Google với email này.`,
+    );
   }
 
-  async function createDepartment(event: FormEvent) {
+  async function createDepartment(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setSaving(true);
-    setError("");
-    setNotice("");
-    try {
-      const response = await fetch("/api/admin/departments", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: deptName }),
-      });
-      const json = await response.json();
-      if (!response.ok) throw new Error(json.error ?? "Không tạo được phòng ban.");
-      setDeptName("");
-      setNotice(`Đã thêm phòng ban ${json.department.name}.`);
-      await load();
-    } catch (requestError) {
-      setError(
-        requestError instanceof Error
-          ? requestError.message
-          : "Không tạo được phòng ban.",
-      );
-    } finally {
-      setSaving(false);
-    }
+    const form = event.currentTarget;
+    const json = await send<{ department: Department }>(
+      "/api/admin/departments",
+      "POST",
+      Object.fromEntries(new FormData(form)),
+      "Không tạo được phòng ban.",
+    );
+    if (!json) return;
+    form.reset();
+    setNotice(`Đã thêm phòng ban ${json.department.name}.`);
   }
 
-  async function patchUser(id: string, body: Record<string, unknown>) {
-    setSaving(true);
-    setError("");
-    setNotice("");
-    try {
-      const response = await fetch(`/api/admin/users/${id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      const json = await response.json();
-      if (!response.ok) throw new Error(json.error ?? "Không cập nhật được.");
-      if (json.tempPassword) {
-        setNotice(`Mật khẩu mới của ${json.user.email}: ${json.tempPassword}`);
-      }
-      await load();
-    } catch (requestError) {
-      setError(
-        requestError instanceof Error
-          ? requestError.message
-          : "Không cập nhật được tài khoản.",
-      );
-    } finally {
-      setSaving(false);
-    }
+  /** Reads a list of people: first to show what would happen, then to create the accounts. */
+  async function importRoster(file: File, commit: boolean) {
+    const body = new FormData();
+    body.append("file", file);
+    body.append("commit", String(commit));
+    const json = await send<{ rows: RosterRow[]; readyCount: number; importedCount: number }>(
+      "/api/admin/users/import",
+      "POST",
+      body,
+      "Không đọc được danh sách.",
+    );
+    if (!json) return setRoster(null);
+    if (commit) {
+      setOpen(null);
+      setNotice(`Đã tạo ${json.importedCount} tài khoản từ danh sách.`);
+    } else setRoster({ file, rows: json.rows, ready: json.readyCount });
   }
 
-  async function importRoster(commit: boolean) {
-    if (!rosterFile) return;
-    if (
-      commit &&
-      !window.confirm(
-        `Tạo ${rosterReadyCount} tài khoản Google từ CSV? Các dòng lỗi hoặc email đã tồn tại sẽ được bỏ qua.`,
-      )
-    ) {
-      return;
-    }
-
-    setSaving(true);
-    setError("");
-    setNotice("");
-    try {
-      const formData = new FormData();
-      formData.append("file", rosterFile);
-      formData.append("commit", String(commit));
-      const response = await fetch("/api/admin/users/import", {
-        method: "POST",
-        body: formData,
-      });
-      const json = await response.json();
-      if (!response.ok) throw new Error(json.error ?? "Không nhập được CSV.");
-
-      setRosterRows(json.rows);
-      setRosterReadyCount(json.readyCount);
-      if (commit) {
-        setNotice(`Đã tạo ${json.importedCount} tài khoản từ CSV.`);
-        await load();
-      }
-    } catch (requestError) {
-      setError(
-        requestError instanceof Error
-          ? requestError.message
-          : "Không nhập được CSV.",
-      );
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  const reprocessAll = async (scope: "stale" | "all") => {
+  async function reprocess(scope: "stale" | "all") {
     const question =
       scope === "all"
-        ? "Xử lý lại TẤT CẢ tài liệu bằng model hiện tại? Việc này có thể mất nhiều thời gian."
-        : `Xử lý lại ${staleDocuments} tài liệu đang dùng vector của model khác?`;
+        ? "Xử lý lại tất cả tài liệu bằng mô hình hiện tại? Việc này mất nhiều thời gian và dùng hạn mức AI."
+        : `Xử lý lại ${ai.staleDocuments} tài liệu theo mô hình hiện tại?`;
     if (!window.confirm(question)) return;
-    setReprocessingAll(true);
-    setError("");
-    try {
-      const response = await fetch("/api/documents/reprocess-all", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ scope }),
-      });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error ?? "Không thể xử lý lại tài liệu.");
-      setNotice(
-        result.queued
-          ? `Đã đưa ${result.queued} tài liệu vào hàng đợi xử lý lại. Theo dõi tiến độ ở trang Tài liệu.`
-          : "Không có tài liệu nào cần xử lý lại.",
-      );
-      if (result.queued) setStaleDocuments(0);
-    } catch (reprocessError) {
-      setError(reprocessError instanceof Error ? reprocessError.message : "Không thể xử lý lại tài liệu.");
-    } finally {
-      setReprocessingAll(false);
-    }
-  };
+    const json = await send<{ queued: number }>("/api/documents/reprocess-all", "POST", { scope }, "Không xử lý lại được tài liệu.");
+    if (!json) return;
+    setNotice(
+      json.queued
+        ? `Đang xử lý lại ${json.queued} tài liệu. Theo dõi tiến độ ở trang Tài liệu.`
+        : "Không có tài liệu nào cần xử lý lại.",
+    );
+  }
 
-  const pendingCount =
-    data?.users.filter((user) => user.approvalStatus === "pending").length ?? 0;
-  const activeCount =
-    data?.users.filter(
-      (user) => user.approvalStatus === "approved" && user.active,
-    ).length ?? 0;
-  const filteredUsers = useMemo(() => {
-    if (!data) return [];
-    const query = searchQuery.trim().toLowerCase();
-    return data.users.filter((user) => {
-      const matchesQuery =
-        !query ||
-        user.name.toLowerCase().includes(query) ||
-        user.email.toLowerCase().includes(query) ||
-        user.departmentName?.toLowerCase().includes(query);
-      const matchesFilter =
-        userFilter === "all" ||
-        (userFilter === "pending" && user.approvalStatus === "pending") ||
-        (userFilter === "approved" &&
-          user.approvalStatus === "approved" &&
-          user.active) ||
-        (userFilter === "locked" &&
-          (user.approvalStatus === "rejected" ||
-            (user.approvalStatus === "approved" && !user.active)));
-      return matchesQuery && matchesFilter;
-    });
-  }, [data, searchQuery, userFilter]);
+  const pending = users.filter((user) => user.approvalStatus === "pending");
+  const known = users.filter((user) => user.approvalStatus !== "pending");
+  const nameOf = (departmentId: string | null) => departments.find((department) => department.id === departmentId)?.name ?? "";
+  const listed = known.filter(
+    (user) => passes(user, filter) && fold(`${user.name} ${user.email} ${nameOf(user.departmentId)}`).includes(fold(query.trim())),
+  );
 
-  if (!data) return null;
+  const alert = error ? (
+    <p role="alert" className="mb-5 border-2 border-(--danger) bg-(--danger-light) px-4 py-3">
+      {error}
+    </p>
+  ) : null;
 
   return (
-    <div className="mx-auto max-w-360 space-y-8 px-4 py-7 sm:px-7 lg:px-10 lg:py-10">
-      <AdminTabs />
-      <header className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <p className="text-xs font-semibold uppercase tracking-[0.18em] text-(--accent)">
-            Workspace settings
-          </p>
-          <h1 className="mt-2 text-3xl font-semibold tracking-tight sm:text-4xl">
-            Quản trị
-          </h1>
-          <p className="mt-2 max-w-2xl text-sm leading-6 text-(--muted)">
-            Quản lý quyền truy cập, yêu cầu tham gia và cơ cấu phòng ban của
-            workspace.
+    <div className="page-pad">
+      <header className="flex flex-wrap items-start justify-between gap-x-10 gap-y-4">
+        <div className="max-w-[60ch]">
+          <h1 className="display-title text-[28px] sm:text-4xl">Quản trị</h1>
+          <p className="mt-2 text-(--text-secondary)">
+            Ai được vào và thuộc phòng ban nào. Trừ quản trị viên, mỗi người chỉ xem được văn bản của phòng ban mình, văn bản
+            được chia sẻ cho phòng ban và văn bản tự tải lên.
           </p>
         </div>
-        <span className="inline-flex items-center gap-2 self-start rounded-full border border-(--line) bg-(--bg-elev) px-3 py-2 text-xs font-medium text-(--muted) sm:self-auto">
-          <ShieldCheck size={15} className="text-(--accent)" />
-          Quyền quản trị viên
-        </span>
-      </header>
-
-      {error ? (
-        <div
-          role="alert"
-          className="flex items-start gap-3 rounded-xl border border-(--danger)/40 bg-(--danger-light) px-4 py-3 text-sm text-(--danger)"
-        >
-          <AlertCircle className="mt-0.5 shrink-0" size={17} />
-          {error}
-        </div>
-      ) : null}
-      {notice ? (
-        <div
-          role="status"
-          className="flex items-start gap-3 rounded-xl border border-(--success) bg-(--success-light) px-4 py-3 text-sm text-(--success)"
-        >
-          <Check className="mt-0.5 shrink-0" size={17} />
-          <span>{notice}</span>
-        </div>
-      ) : null}
-
-      <section
-        aria-label="Model AI"
-        className="flex flex-col gap-4 rounded-2xl border border-(--line) bg-(--bg-elev) p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5"
-      >
-        <div className="flex items-start gap-3">
-          <span className="rounded-xl bg-(--accent-light) p-2.5 text-(--accent)">
-            <Cpu size={19} />
-          </span>
-          <div className="min-w-0">
-            <h2 className="font-semibold">
-              Model AI:{" "}
-              {ai.provider === "local" ? "Nội bộ (Ollama)" : "Cloud (Gemini)"}
-            </h2>
-            <p className="mt-1 text-sm text-(--muted)">
-              Trả lời: <code>{ai.chatModel}</code> · Vector: <code>{ai.embeddingModel}</code>
-            </p>
-            <p className={`mt-1 text-sm ${staleDocuments ? "text-(--warning)" : "text-(--muted)"}`}>
-              {staleDocuments
-                ? `${staleDocuments} tài liệu còn vector của model khác, cần xử lý lại để tìm kiếm đúng.`
-                : "Mọi tài liệu đã dùng model hiện tại. Đổi model bằng LLM_PROVIDER trong file env."}
-            </p>
-          </div>
-        </div>
-        <div className="flex shrink-0 flex-wrap gap-2">
-          {staleDocuments ? (
-            <button
-              type="button"
-              disabled={reprocessingAll}
-              onClick={() => void reprocessAll("stale")}
-              className="inline-flex items-center gap-2 rounded-xl bg-(--accent) px-3 py-2 text-sm font-medium text-(--accent-fg) disabled:opacity-50"
-            >
-              <RefreshCw size={15} className={reprocessingAll ? "animate-spin" : ""} />
-              Xử lý lại {staleDocuments} tài liệu
-            </button>
-          ) : null}
+        <div className="flex flex-wrap gap-2">
           <button
             type="button"
-            disabled={reprocessingAll}
-            onClick={() => void reprocessAll("all")}
-            className="inline-flex items-center gap-2 rounded-xl border border-(--line) bg-(--surface-elevated) px-3 py-2 text-sm font-medium disabled:opacity-50"
+            onClick={() => {
+              setError("");
+              setRoster(null);
+              setOpen("roster");
+            }}
+            className="btn-ghost"
           >
-            <RefreshCw size={15} className={reprocessingAll ? "animate-spin" : ""} />
-            Xử lý lại tất cả
+            <FileSpreadsheet size={17} /> Nhập từ danh sách
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setError("");
+              setWithPassword(false);
+              setOpen("user");
+            }}
+            className="btn-primary"
+          >
+            <UserPlus size={17} /> Thêm người dùng
           </button>
         </div>
-      </section>
+      </header>
 
-      <section
-        aria-label="Thống kê quản trị"
-        className="grid grid-cols-2 gap-3 xl:grid-cols-4"
-      >
-        {[
-          {
-            label: "Tổng người dùng",
-            value: data.users.length,
-            detail: "Tài khoản trong workspace",
-            icon: Users,
-            tone: "bg-gradient-to-br from-[var(--accent)]/10 to-[var(--surface)] text-[var(--accent)] border-2 border-[var(--accent)]/30",
-          },
-          {
-            label: "Chờ phê duyệt",
-            value: pendingCount,
-            detail: "Yêu cầu cần xem xét",
-            icon: Clock3,
-            tone: "bg-(--warning-light) text-(--warning)",
-          },
-          {
-            label: "Đang hoạt động",
-            value: activeCount,
-            detail: "Có thể truy cập hệ thống",
-            icon: ShieldCheck,
-            tone: "bg-[var(--success-light)] text-[var(--success)]",
-          },
-          {
-            label: "Phòng ban",
-            value: data.departments.length,
-            detail: "Nhóm quyền truy cập tài liệu",
-            icon: Building2,
-            tone: "bg-sky-50 text-sky-700",
-          },
-        ].map((stat) => {
-          const Icon = stat.icon;
-          return (
-            <article
-              key={stat.label}
-              className="rounded-2xl border border-(--line) bg-(--bg-elev) p-4 sm:p-5"
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <p className="text-sm text-(--muted)">{stat.label}</p>
-                  <p className="mt-2 text-3xl font-semibold tracking-tight">
-                    {stat.value}
+      <div className="mt-6">
+        {open ? null : alert}
+        {notice ? (
+          <p role="status" className="mb-5 border-l-4 border-(--success) bg-(--success-light) px-4 py-3">
+            {notice}
+          </p>
+        ) : null}
+      </div>
+
+      {pending.length ? (
+        <section aria-labelledby="pending-title" className="mb-10">
+          <h2 id="pending-title" className="border-b-2 border-(--text) pb-2 text-lg font-semibold">
+            Chờ duyệt <span className="text-sm font-normal tabular-nums text-(--text-secondary)">{pending.length}</span>
+          </h2>
+          <ul>
+            {pending.map((user) => (
+              <li key={user.id} className="border-b border-(--border) py-3.5">
+                <form
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    const form = new FormData(event.currentTarget);
+                    void patchUser(user, {
+                      approvalStatus: "approved",
+                      role: form.get("role") as Role,
+                      departmentId: (form.get("departmentId") as string) || null,
+                    });
+                  }}
+                  className="grid items-center gap-3 md:grid-cols-[minmax(0,1fr)_10rem_14rem_auto]"
+                >
+                  <p className="min-w-0">
+                    <span className="block font-semibold">{user.name}</span>
+                    <span className="block truncate text-sm text-(--text-secondary)">{user.email}</span>
                   </p>
-                </div>
-                <span className={`rounded-xl p-2.5 ${stat.tone}`}>
-                  <Icon size={19} />
-                </span>
-              </div>
-              <p className="mt-3 text-xs text-(--muted)">{stat.detail}</p>
-            </article>
-          );
-        })}
-      </section>
-
-      {pendingCount > 0 ? (
-        <section className="rounded-2xl border border-(--warning)/40 bg-(--warning-light) p-4 sm:p-5">
-          <div className="flex items-start gap-3">
-            <span className="rounded-xl bg-(--surface-elevated) p-2.5 text-(--warning) shadow-sm">
-              <Clock3 size={18} />
-            </span>
-            <div>
-              <h2 className="font-semibold text-(--warning)">
-                Có {pendingCount} yêu cầu đang chờ
-              </h2>
-              <p className="mt-1 text-sm leading-6 text-(--warning)">
-                Xem xét email và phê duyệt quyền truy cập trước khi người dùng
-                vào workspace.
-              </p>
-              <button
-                type="button"
-                onClick={() => {
-                  setUserFilter("pending");
-                  document
-                    .getElementById("user-access")
-                    ?.scrollIntoView({ behavior: "smooth" });
-                }}
-                className="mt-3 inline-flex items-center gap-2 rounded-lg bg-(--danger) px-3 py-2 text-xs font-semibold text-(--accent-fg) transition hover:opacity-90"
-              >
-                Xem yêu cầu
-                <Clock3 size={14} />
-              </button>
-            </div>
-          </div>
+                  <RoleSelect name="role" label={`Vai trò của ${user.name}`} defaultValue={user.role} />
+                  <DepartmentSelect
+                    name="departmentId"
+                    label={`Phòng ban của ${user.name}`}
+                    departments={departments}
+                    defaultValue={user.departmentId ?? ""}
+                  />
+                  <div className="flex gap-2">
+                    <button disabled={busy} className="btn-primary">
+                      Duyệt
+                    </button>
+                    <button type="button" disabled={busy} onClick={() => patchUser(user, { approvalStatus: "rejected" })} className="btn-ghost">
+                      Từ chối
+                    </button>
+                  </div>
+                </form>
+              </li>
+            ))}
+          </ul>
         </section>
       ) : null}
 
-      <section className="grid gap-4 xl:grid-cols-[minmax(0,1.35fr)_minmax(300px,.8fr)]">
-        <form
-          onSubmit={createUser}
-          className="rounded-2xl border border-(--line) bg-(--bg-elev) p-5 sm:p-6"
-        >
-          <div className="mb-5 flex items-start gap-3">
-            <span className="rounded-xl bg-(--accent-light) p-2.5 text-(--accent)">
-              <UserPlus size={19} />
-            </span>
-            <div>
-              <h2 className="font-semibold">Tạo tài khoản</h2>
-              <p className="mt-1 text-sm text-(--muted)">
-                Cấp quyền trực tiếp cho một người dùng.
-              </p>
-            </div>
-          </div>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <label className="space-y-1.5 text-xs font-medium text-(--muted)">
-              Họ tên
-              <input
-                className="min-h-10 w-full rounded-lg border border-(--line) bg-(--surface-elevated) px-3 text-sm font-normal text-(--ink) outline-none focus:border-(--accent)"
-                placeholder="Ví dụ: Nguyễn Minh Anh"
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-                required
-              />
-            </label>
-            <label className="space-y-1.5 text-xs font-medium text-(--muted)">
-              Email đăng nhập
-              <input
-                className="min-h-10 w-full rounded-lg border border-(--line) bg-(--surface-elevated) px-3 text-sm font-normal text-(--ink) outline-none focus:border-(--accent)"
-                placeholder="name@example.com"
-                type="email"
-                value={email}
-                onChange={(event) => setEmail(event.target.value)}
-                required
-              />
-            </label>
-            <label className="space-y-1.5 text-xs font-medium text-(--muted)">
-              Phương thức đăng nhập
-              <select
-                className="min-h-10 w-full rounded-lg border border-(--line) bg-(--surface-elevated) px-3 text-sm font-normal text-(--ink) outline-none focus:border-(--accent)"
-                value={loginMethod}
-                onChange={(event) =>
-                  setLoginMethod(event.target.value as LoginMethod)
-                }
-              >
-                <option value="google">Google</option>
-                <option value="password">Email và mật khẩu</option>
-              </select>
-            </label>
-            <label className="space-y-1.5 text-xs font-medium text-(--muted)">
-              Vai trò
-              <select
-                className="min-h-10 w-full rounded-lg border border-(--line) bg-(--surface-elevated) px-3 text-sm font-normal text-(--ink) outline-none focus:border-(--accent)"
-                value={role}
-                onChange={(event) => setRole(event.target.value as Role)}
-              >
-                {Object.entries(ROLE_LABEL).map(([value, label]) => (
-                  <option key={value} value={value}>
-                    {label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="space-y-1.5 text-xs font-medium text-(--muted) sm:col-span-2">
-              Phòng ban
-              <select
-                className="min-h-10 w-full rounded-lg border border-(--line) bg-(--surface-elevated) px-3 text-sm font-normal text-(--ink) outline-none focus:border-(--accent)"
-                value={departmentId}
-                onChange={(event) => setDepartmentId(event.target.value)}
-              >
-                <option value="">Không thuộc phòng ban</option>
-                {data.departments.map((department) => (
-                  <option key={department.id} value={department.id}>
-                    {department.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {loginMethod === "password" ? (
-              <label className="space-y-1.5 text-xs font-medium text-(--muted) sm:col-span-2">
-                Mật khẩu tạm
-                <input
-                  className="min-h-10 w-full rounded-lg border border-(--line) bg-(--surface-elevated) px-3 text-sm font-normal text-(--ink) outline-none focus:border-(--accent)"
-                  placeholder="Để trống để tự tạo mật khẩu"
-                  value={password}
-                  onChange={(event) => setPassword(event.target.value)}
-                  minLength={8}
-                />
-              </label>
-            ) : null}
-          </div>
-          <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-(--line) pt-4">
-            <p className="text-xs text-(--muted)">
-              Google yêu cầu email tài khoản khớp email Google của người dùng.
-            </p>
-            <button
-              disabled={saving}
-              className="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-(--accent) px-4 text-sm font-medium text-(--accent-fg) transition hover:bg-(--accent-hover) disabled:opacity-50"
-            >
-              <Plus size={16} />
-              Tạo tài khoản
-            </button>
-          </div>
-        </form>
-
-        <div className="flex flex-col gap-4">
-          <form
-            onSubmit={createDepartment}
-            className="rounded-2xl border border-(--line) bg-(--bg-elev) p-5"
-          >
-            <div className="mb-4 flex items-start gap-3">
-              <span className="rounded-xl bg-sky-50 p-2.5 text-sky-700">
-                <Building2 size={18} />
-              </span>
-              <div>
-                <h2 className="font-semibold">Phòng ban</h2>
-                <p className="mt-1 text-sm text-(--muted)">
-                  Tạo nhóm để phân quyền tài liệu.
-                </p>
-              </div>
-            </div>
-            <div className="flex gap-2">
-              <input
-                className="min-h-10 min-w-0 flex-1 rounded-lg border border-(--line) bg-(--surface-elevated) px-3 text-sm outline-none focus:border-(--accent)"
-                placeholder="Tên phòng ban"
-                value={deptName}
-                onChange={(event) => setDeptName(event.target.value)}
-                required
-              />
+      <section aria-label="Người dùng">
+        <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-2 border-b-2 border-(--text)">
+          <div role="tablist" aria-label="Lọc người dùng" className="flex gap-6 overflow-x-auto">
+            {FILTERS.map(({ value, label }) => (
               <button
-                disabled={saving}
-                aria-label="Thêm phòng ban"
-                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-(--line) bg-(--surface-elevated) text-(--accent) transition hover:bg-(--hover-bg) disabled:opacity-50"
+                key={value}
+                type="button"
+                role="tab"
+                aria-selected={filter === value}
+                onClick={() => setFilter(value)}
+                className="tab whitespace-nowrap"
               >
-                <Plus size={18} />
+                {label} <span className="font-normal tabular-nums">{known.filter((user) => passes(user, value)).length}</span>
               </button>
-            </div>
-            {data.departments.length ? (
-              <div className="mt-4 flex flex-wrap gap-2">
-                {data.departments.map((department) => (
-                  <span
-                    key={department.id}
-                    className="rounded-full border border-(--line) bg-(--surface-elevated) px-3 py-1.5 text-xs text-(--muted)"
-                  >
-                    {department.name}
-                  </span>
-                ))}
-              </div>
-            ) : null}
-          </form>
-
-          <section className="flex-1 rounded-2xl border-2 border-[var(--accent)]/30 bg-gradient-to-br from-[var(--accent)]/5 to-[var(--surface-elevated)] p-5 text-[var(--text)] shadow-lg">
-            <div className="flex items-start gap-3">
-              <span className="rounded-xl bg-[var(--accent)]/15 p-2.5 text-[var(--accent)]">
-                <FileSpreadsheet size={18} />
-              </span>
-              <div>
-                <h2 className="font-semibold text-[var(--accent)]">Nhập nhiều người dùng</h2>
-                <p className="mt-1 text-sm leading-6 text-[var(--text-secondary)]">
-                  Thêm danh sách từ CSV, xem trước dữ liệu rồi xác nhận một lần.
-                  Không cần tạo từng tài khoản thủ công.
-                </p>
-              </div>
-            </div>
-            <a
-              className="mt-4 inline-flex items-center gap-1.5 text-xs font-medium text-[var(--accent)] underline underline-offset-4 hover:text-[var(--accent-hover)]"
-              download="user-roster-template.csv"
-              href={`data:text/csv;charset=utf-8,${encodeURIComponent("name,email,role,department\n")}`}
-            >
-              Tải mẫu CSV
-            </a>
-            <div className="mt-4 flex flex-col gap-3">
-              <input
-                type="file"
-                accept=".csv,text/csv"
-                aria-label="Chọn tệp CSV"
-                className="block w-full text-xs text-[var(--text-secondary)] file:mr-3 file:rounded-lg file:border-0 file:bg-[var(--accent)] file:px-3 file:py-2 file:text-xs file:font-semibold file:text-[var(--accent-fg)] hover:file:bg-[var(--accent-hover)]"
-                onChange={(event) => {
-                  setRosterFile(event.target.files?.[0] ?? null);
-                  setRosterRows([]);
-                  setRosterReadyCount(0);
-                }}
-              />
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  disabled={saving || !rosterFile}
-                  onClick={() => importRoster(false)}
-                  className="min-h-9 rounded-lg border border-(--accent-fg)/30 px-3 text-xs font-medium text-(--accent-fg) transition hover:bg-(--surface-elevated)/10 disabled:cursor-not-allowed disabled:opacity-45"
-                >
-                  Xem trước CSV
-                </button>
-                {rosterReadyCount > 0 ? (
-                  <button
-                    type="button"
-                    disabled={saving}
-                    onClick={() => importRoster(true)}
-                    className="min-h-9 rounded-lg bg-(--surface-elevated) px-3 text-xs font-semibold text-(--ink) transition hover:bg-(--hover-bg) disabled:opacity-50"
-                  >
-                    Nhập {rosterReadyCount} tài khoản
-                  </button>
-                ) : null}
-              </div>
-            </div>
-          </section>
-        </div>
-      </section>
-
-      {rosterRows.length > 0 ? (
-        <section className="overflow-hidden rounded-2xl border border-(--line) bg-(--bg-elev)">
-          <div className="flex flex-col gap-2 border-b border-(--line) px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-            <div>
-              <h2 className="font-semibold">Xem trước danh sách CSV</h2>
-              <p className="mt-1 text-xs text-(--muted)">
-                {rosterReadyCount} dòng sẵn sàng · {rosterRows.length} dòng tổng
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                setRosterRows([]);
-                setRosterReadyCount(0);
-              }}
-              className="inline-flex items-center gap-1 self-start text-xs text-(--muted) hover:text-(--ink)"
-            >
-              <X size={14} />
-              Đóng xem trước
-            </button>
+            ))}
           </div>
-          <div className="max-h-80 overflow-auto">
-            <table className="w-full min-w-175 text-left text-sm">
-              <thead className="sticky top-0 bg-(--hover-bg) text-[10px] uppercase tracking-[0.12em] text-(--muted)">
-                <tr>
-                  <th className="px-4 py-3">Dòng</th>
-                  <th className="px-4 py-3">Tên</th>
-                  <th className="px-4 py-3">Email</th>
-                  <th className="px-4 py-3">Vai trò</th>
-                  <th className="px-4 py-3">Kết quả</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rosterRows.map((row) => (
-                  <tr
-                    key={`${row.line}-${row.email}`}
-                    className="border-t border-(--line)"
-                  >
-                    <td className="px-4 py-3 text-xs text-(--muted)">
-                      {row.line}
+          <label className="relative w-full pb-2 sm:w-72">
+            <Search size={16} className="pointer-events-none absolute left-3 top-3 text-(--text-tertiary)" />
+            <input
+              type="search"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Tìm tên, email, phòng ban"
+              aria-label="Tìm người dùng"
+              className="field pl-9 text-sm"
+            />
+          </label>
+        </div>
+        {listed.length ? (
+          <table className="register border-t-0">
+            <thead className="hidden md:table-header-group">
+              <tr>
+                <th>Họ tên</th>
+                <th className="w-44">Vai trò</th>
+                <th className="w-60">Phòng ban</th>
+                <th className="w-28">Tình trạng</th>
+                <th className="w-52">
+                  <span className="sr-only">Thao tác</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {listed.map((user) => {
+                const state = STATES[stateOf(user)];
+                const cell = "max-md:border-l-0 max-md:border-t-0 md:align-middle";
+                return (
+                  <tr key={user.id} className="max-md:grid max-md:grid-cols-2 max-md:border-b max-md:border-(--border) max-md:py-2">
+                    <td className="align-middle max-md:col-span-2 max-md:border-t-0">
+                      <span className="block font-semibold">{user.name}</span>
+                      <span className="block break-all text-sm text-(--text-secondary)">{user.email}</span>
                     </td>
-                    <td className="px-4 py-3">{row.name || "—"}</td>
-                    <td className="px-4 py-3">{row.email || "—"}</td>
-                    <td className="px-4 py-3">{ROLE_LABEL[row.role]}</td>
-                    <td className="px-4 py-3">
-                      <span
-                        className={`inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${
-                          row.status === "ready"
-                            ? "bg-(--success-light) text-(--success)"
-                            : "bg-(--warning-light) text-(--warning)"
-                        }`}
-                      >
-                        {row.message}
+                    <td className={cell}>
+                      <RoleSelect
+                        label={`Vai trò của ${user.name}`}
+                        value={user.role}
+                        disabled={busy || user.approvalStatus !== "approved"}
+                        onChange={(event) => patchUser(user, { role: event.target.value as Role })}
+                      />
+                    </td>
+                    <td className={cell}>
+                      <DepartmentSelect
+                        label={`Phòng ban của ${user.name}`}
+                        departments={departments}
+                        value={user.departmentId ?? ""}
+                        disabled={busy || user.approvalStatus !== "approved"}
+                        onChange={(event) => patchUser(user, { departmentId: event.target.value || null })}
+                      />
+                    </td>
+                    <td className={`${cell} text-sm font-semibold ${state.colour}`}>{state.label}</td>
+                    <td className={`${cell} text-sm`}>
+                      <span className="flex flex-wrap gap-x-4 gap-y-1">
+                        {user.approvalStatus === "rejected" ? (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => patchUser(user, { approvalStatus: "approved" })}
+                            className="text-(--accent) hover:underline disabled:opacity-50"
+                          >
+                            Duyệt lại
+                          </button>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => {
+                                if (window.confirm(`Đặt lại mật khẩu của ${user.name}? Mật khẩu cũ sẽ không dùng được nữa.`)) {
+                                  void patchUser(user, { resetPassword: true });
+                                }
+                              }}
+                              className="text-(--accent) hover:underline disabled:opacity-50"
+                            >
+                              Đặt lại mật khẩu
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => patchUser(user, { active: !user.active })}
+                              className={`${user.active ? "text-(--danger)" : "text-(--accent)"} hover:underline disabled:opacity-50`}
+                            >
+                              {user.active ? "Khóa" : "Mở khóa"}
+                            </button>
+                          </>
+                        )}
                       </span>
                     </td>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      ) : null}
-
-      <section
-        id="user-access"
-        className="overflow-hidden rounded-2xl border border-(--line) bg-(--bg-elev)"
-      >
-        <div className="border-b border-(--line) px-4 py-5 sm:px-6">
-          <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-            <div>
-              <h2 className="font-semibold">Người dùng và quyền truy cập</h2>
-              <p className="mt-1 text-sm text-(--muted)">
-                Phê duyệt yêu cầu, phân vai trò và quản lý trạng thái tài khoản.
-              </p>
-            </div>
-            <div className="relative w-full lg:max-w-sm">
-              <Search
-                aria-hidden="true"
-                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-(--muted)"
-                size={17}
-              />
-              <input
-                type="search"
-                aria-label="Tìm người dùng"
-                placeholder="Tìm theo tên, email, phòng ban..."
-                value={searchQuery}
-                onChange={(event) => setSearchQuery(event.target.value)}
-                className="min-h-10 w-full rounded-lg border border-(--border) bg-(--surface-elevated) pl-10 pr-3 text-sm outline-none placeholder:text-(--text-tertiary) focus:border-(--accent) focus:ring-2 focus:ring-(--accent-light)"
-              />
-            </div>
-          </div>
-          <div className="mt-4 flex flex-wrap gap-2">
-            {USER_FILTERS.map((filter) => {
-              const count =
-                filter.id === "all"
-                  ? data.users.length
-                  : filter.id === "pending"
-                    ? pendingCount
-                    : filter.id === "approved"
-                      ? activeCount
-                      : data.users.filter(
-                          (user) =>
-                            user.approvalStatus === "rejected" ||
-                            (user.approvalStatus === "approved" && !user.active),
-                        ).length;
-              return (
-                <button
-                  key={filter.id}
-                  type="button"
-                  aria-pressed={userFilter === filter.id}
-                  onClick={() => setUserFilter(filter.id)}
-                  className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium transition ${
-                    userFilter === filter.id
-                      ? "border-[var(--text)] bg-[var(--text)] text-[var(--bg)]"
-                      : "border-(--line) bg-(--surface-elevated) text-(--muted) hover:text-(--ink)"
-                  }`}
-                >
-                  {filter.label}
-                  <span
-                    className={`rounded-full px-1.5 py-0.5 text-[10px] ${
-                      userFilter === filter.id
-                        ? "bg-(--surface-elevated)/15 text-(--surface-elevated)"
-                        : "bg-(--surface)"
-                    }`}
-                  >
-                    {count}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {filteredUsers.length ? (
-          <div className="overflow-x-auto">
-            <div className="min-w-225">
-              <div className="grid grid-cols-[minmax(180px,1.2fr)_minmax(220px,1.5fr)_130px_170px_135px_minmax(155px,auto)] items-center gap-3 border-b border-(--line) bg-(--hover-bg) px-4 py-3 text-[10px] font-semibold uppercase tracking-[0.12em] text-(--muted) sm:px-6">
-                <span>Người dùng</span>
-                <span>Email</span>
-                <span>Vai trò</span>
-                <span>Phòng ban</span>
-                <span>Trạng thái</span>
-                <span className="text-right">Thao tác</span>
-              </div>
-              {filteredUsers.map((user) => (
-                <div
-                  key={user.id}
-                  className="grid grid-cols-[minmax(180px,1.2fr)_minmax(220px,1.5fr)_130px_170px_135px_minmax(155px,auto)] items-center gap-3 border-b border-(--line) px-4 py-3.5 transition last:border-b-0 hover:bg-(--hover-bg) sm:px-6"
-                >
-                  <div className="flex min-w-0 items-center gap-3">
-                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-(--accent-light) text-xs font-semibold text-(--accent)">
-                      {user.name
-                        .trim()
-                        .split(/\s+/)
-                        .slice(-2)
-                        .map((part) => part[0]?.toUpperCase())
-                        .join("")}
-                    </span>
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-medium">{user.name}</p>
-                      <p className="truncate text-xs text-(--muted)">
-                        {user.departmentName ?? "Chưa phân phòng ban"}
-                      </p>
-                    </div>
-                  </div>
-                  <span className="truncate text-sm text-(--muted)">
-                    {user.email}
-                  </span>
-                  <select
-                    aria-label={`Vai trò của ${user.name}`}
-                    className="min-h-9 rounded-lg border border-(--line) bg-(--surface-elevated) px-2 text-xs outline-none focus:border-(--accent)"
-                    value={user.role}
-                    onChange={(event) =>
-                      patchUser(user.id, { role: event.target.value as Role })
-                    }
-                    disabled={saving || user.approvalStatus !== "approved"}
-                  >
-                    {Object.entries(ROLE_LABEL).map(([value, label]) => (
-                      <option key={value} value={value}>
-                        {label}
-                      </option>
-                    ))}
-                  </select>
-                  <select
-                    aria-label={`Phòng ban của ${user.name}`}
-                    className="min-h-9 rounded-lg border border-(--line) bg-(--surface-elevated) px-2 text-xs outline-none focus:border-(--accent)"
-                    value={user.departmentId ?? ""}
-                    onChange={(event) =>
-                      patchUser(user.id, {
-                        departmentId: event.target.value || null,
-                      })
-                    }
-                    disabled={saving || user.approvalStatus !== "approved"}
-                  >
-                    <option value="">Không có phòng ban</option>
-                    {data.departments.map((department) => (
-                      <option key={department.id} value={department.id}>
-                        {department.name}
-                      </option>
-                    ))}
-                  </select>
-                  <span
-                    className={`inline-flex w-fit items-center rounded-full px-2.5 py-1 text-xs font-medium ring-1 ring-inset ${approvalStyle(user)}`}
-                  >
-                    {approvalLabel(user)}
-                  </span>
-                  <div className="flex justify-end gap-2">
-                    {user.approvalStatus === "pending" ? (
-                      <>
-                        <button
-                          type="button"
-                          disabled={saving}
-                          onClick={() =>
-                            patchUser(user.id, {
-                              approvalStatus: "approved",
-                            })
-                          }
-                          className="inline-flex min-h-8 items-center gap-1 rounded-lg bg-(--success) px-2.5 text-xs font-semibold text-(--accent-fg) transition hover:bg-(--success-hover) disabled:opacity-50"
-                        >
-                          <Check size={13} />
-                          Duyệt
-                        </button>
-                        <button
-                          type="button"
-                          disabled={saving}
-                          onClick={() =>
-                            patchUser(user.id, {
-                              approvalStatus: "rejected",
-                            })
-                          }
-                          className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-(--danger)/40 px-2.5 text-xs font-medium text-(--danger) transition hover:bg-(--danger-light) disabled:opacity-50"
-                        >
-                          <X size={13} />
-                          Từ chối
-                        </button>
-                      </>
-                    ) : user.approvalStatus === "rejected" ? (
-                      <button
-                        type="button"
-                        disabled={saving}
-                        onClick={() =>
-                          patchUser(user.id, { approvalStatus: "approved" })
-                        }
-                        className="min-h-8 rounded-lg border border-(--success) px-2.5 text-xs font-semibold text-(--success) transition hover:bg-(--success-light) disabled:opacity-50"
-                      >
-                        Duyệt lại
-                      </button>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          disabled={saving}
-                          onClick={() =>
-                            patchUser(user.id, { resetPassword: true })
-                          }
-                          className="min-h-8 rounded-lg border border-(--line) bg-(--surface-elevated) px-2.5 text-xs font-medium text-(--muted) transition hover:text-(--ink) disabled:opacity-50"
-                        >
-                          Reset MK
-                        </button>
-                        <button
-                          type="button"
-                          disabled={saving}
-                          onClick={() =>
-                            patchUser(user.id, { active: !user.active })
-                          }
-                          className={`min-h-8 rounded-lg px-2.5 text-xs font-semibold transition disabled:opacity-50 ${
-                            user.active
-                              ? "border border-(--danger) text-(--danger) hover:bg-(--danger-light)"
-                              : "bg-(--success) text-(--accent-fg) hover:bg-(--success-hover)"
-                          }`}
-                        >
-                          {user.active ? "Khóa" : "Mở"}
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
+                );
+              })}
+            </tbody>
+          </table>
         ) : (
-          <div className="px-6 py-12 text-center">
-            <Users className="mx-auto text-(--muted)" size={24} />
-            <h3 className="mt-3 font-semibold">Không tìm thấy người dùng</h3>
-            <p className="mt-1 text-sm text-(--muted)">
-              Thử đổi từ khóa hoặc bộ lọc trạng thái.
-            </p>
-          </div>
+          <p className="py-8 text-(--text-secondary)">Không có người dùng nào khớp.</p>
         )}
       </section>
 
-      <section className="flex flex-col gap-4 rounded-2xl border border-(--line) bg-(--bg-elev) p-4 sm:flex-row sm:items-center sm:justify-between sm:p-6">
-        <div className="flex items-start gap-3">
-          <span className="rounded-xl bg-(--warning-light) p-2.5 text-(--warning)">
-            <AlertTriangle size={19} />
-          </span>
-          <div>
-            <h2 className="font-semibold">Chất lượng dữ liệu</h2>
-            <p className="mt-1 text-sm text-(--muted)">
-              {openConflicts} mâu thuẫn và {openDuplicates} cặp tài liệu gần trùng đang chờ xử lý.
-              Xem đồ thị quan hệ, xác nhận bản đúng hoặc bỏ qua cảnh báo sai.
-            </p>
+      <div className="mt-14 grid gap-x-14 gap-y-10 lg:grid-cols-2">
+        <section aria-labelledby="departments-title">
+          <h2 id="departments-title" className="border-b-2 border-(--text) pb-2 text-lg font-semibold">
+            Phòng ban
+          </h2>
+          <ul>
+            {departments.map((department) => (
+              <li key={department.id} className="flex items-center gap-3 border-b border-(--border) py-2.5">
+                <span aria-hidden className="file-mark" style={fileStyle(department.id)} />
+                <span className="flex-1">{department.name}</span>
+                <span className="text-sm tabular-nums text-(--text-secondary)">
+                  {known.filter((user) => user.departmentId === department.id).length} người
+                </span>
+              </li>
+            ))}
+          </ul>
+          <form onSubmit={createDepartment} className="mt-4 flex gap-2">
+            <input name="name" required maxLength={120} placeholder="Tên phòng ban mới" aria-label="Tên phòng ban mới" className="field" />
+            <button disabled={busy} className="btn-ghost">
+              Thêm
+            </button>
+          </form>
+        </section>
+
+        <section aria-labelledby="ai-title">
+          <h2 id="ai-title" className="border-b-2 border-(--text) pb-2 text-lg font-semibold">
+            Mô hình AI
+          </h2>
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-6 gap-y-1.5 py-3">
+            <dt className="text-(--text-secondary)">Nơi chạy</dt>
+            <dd>{ai.provider === "local" ? "Máy chủ nội bộ (Ollama)" : "Đám mây (Gemini)"}</dd>
+            <dt className="text-(--text-secondary)">Trả lời</dt>
+            <dd className="break-all">{ai.chatModel}</dd>
+            <dt className="text-(--text-secondary)">Tìm kiếm</dt>
+            <dd className="break-all">{ai.embeddingModel}</dd>
+          </dl>
+          <p className={ai.staleDocuments ? "border-l-4 border-(--warning) bg-(--warning-light) px-4 py-2.5" : "text-sm text-(--text-secondary)"}>
+            {ai.staleDocuments
+              ? `${ai.staleDocuments} tài liệu còn theo mô hình cũ nên có thể không được tìm thấy. Hãy xử lý lại các tài liệu này.`
+              : "Mọi tài liệu đã theo mô hình hiện tại. Đổi nơi chạy bằng biến LLM_PROVIDER trong tệp .env."}
+          </p>
+          <div className="mt-4 flex flex-wrap gap-2">
+            {ai.staleDocuments ? (
+              <button type="button" disabled={busy} onClick={() => reprocess("stale")} className="btn-primary">
+                <RefreshCw size={16} /> Xử lý lại {ai.staleDocuments} tài liệu
+              </button>
+            ) : null}
+            <button type="button" disabled={busy} onClick={() => reprocess("all")} className="btn-ghost">
+              <RefreshCw size={16} /> Xử lý lại tất cả
+            </button>
           </div>
-        </div>
-        <Link
-          href="/admin/quality"
-          className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg bg-(--accent) px-4 py-2.5 text-sm font-semibold text-(--accent-fg) transition hover:bg-(--accent-hover)"
+        </section>
+      </div>
+
+      {open === "user" ? (
+        <Modal
+          title="Thêm người dùng"
+          onClose={() => setOpen(null)}
+          keep
+          footer={
+            <button form="create-user" disabled={busy} className="btn-primary">
+              Tạo tài khoản
+            </button>
+          }
         >
-          Mở trang chất lượng dữ liệu
-        </Link>
-      </section>
+          {alert}
+          <form id="create-user" onSubmit={createUser} className="grid gap-4 sm:grid-cols-2">
+            <Labelled label="Họ tên">
+              <input name="name" required maxLength={120} autoFocus className="field font-normal" />
+            </Labelled>
+            <Labelled label="Email">
+              <input name="email" type="email" required className="field font-normal" />
+            </Labelled>
+            <Labelled label="Vai trò">
+              <RoleSelect name="role" label="Vai trò" defaultValue="employee" />
+            </Labelled>
+            <Labelled label="Phòng ban">
+              <DepartmentSelect name="departmentId" label="Phòng ban" departments={departments} />
+            </Labelled>
+            <Labelled label="Đăng nhập bằng">
+              <select
+                name="loginMethod"
+                value={withPassword ? "password" : "google"}
+                onChange={(event) => setWithPassword(event.target.value === "password")}
+                className="field py-1.5 text-sm font-normal"
+              >
+                <option value="google">Tài khoản Google</option>
+                <option value="password">Email và mật khẩu</option>
+              </select>
+            </Labelled>
+            {withPassword ? (
+              <Labelled label="Mật khẩu tạm">
+                <input
+                  name="password"
+                  minLength={8}
+                  maxLength={72}
+                  autoComplete="off"
+                  placeholder="Để trống để máy tự tạo"
+                  className="field py-1.5 text-sm font-normal"
+                />
+              </Labelled>
+            ) : (
+              <p className="self-end text-sm text-(--text-secondary)">Email phải trùng với email Google của người đó.</p>
+            )}
+          </form>
+        </Modal>
+      ) : null}
+
+      {open === "roster" ? (
+        <Modal
+          title="Nhập người dùng từ danh sách"
+          wide
+          keep
+          onClose={() => setOpen(null)}
+          footer={
+            <button
+              type="button"
+              disabled={busy || !roster?.ready}
+              onClick={() => roster && importRoster(roster.file, true)}
+              className="btn-primary"
+            >
+              {roster?.ready ? `Tạo ${roster.ready} tài khoản` : "Tạo tài khoản"}
+            </button>
+          }
+        >
+          {alert}
+          <p>
+            Tệp CSV có dòng đầu là <code>name,email,role,department</code>. Hai cột cuối có thể bỏ trống. Mọi người trong danh sách đăng
+            nhập bằng Google.{" "}
+            <a
+              download="danh-sach-nguoi-dung.csv"
+              href={`data:text/csv;charset=utf-8,${encodeURIComponent("name,email,role,department\n")}`}
+              className="text-(--accent) hover:underline"
+            >
+              Tải tệp mẫu
+            </a>
+          </p>
+          <label className="btn-ghost relative mt-4 has-focus-visible:outline-2 has-focus-visible:outline-(--accent)">
+            <input
+              type="file"
+              accept=".csv,text/csv"
+              className="sr-only"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                // The same file can be chosen again after it was corrected.
+                event.target.value = "";
+                if (file) void importRoster(file, false);
+              }}
+            />
+            {roster ? "Chọn tệp khác" : "Chọn tệp CSV"}
+          </label>
+          {roster ? (
+            <>
+              <p className="mb-3 mt-5">
+                <b>{roster.file.name}</b>: tạo được {roster.ready} trong {roster.rows.length} người.
+                {roster.ready < roster.rows.length ? " Các dòng còn lại sẽ được bỏ qua." : ""}
+              </p>
+              <div className="overflow-x-auto">
+                <table className="register text-sm">
+                  <thead>
+                    <tr>
+                      <th>Dòng</th>
+                      <th>Họ tên</th>
+                      <th>Email</th>
+                      <th>Vai trò</th>
+                      <th>Kết quả</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {roster.rows.map((row) => (
+                      <tr key={row.line}>
+                        <td className="tabular-nums">{row.line}</td>
+                        <td>{row.name}</td>
+                        <td className="break-all">{row.email}</td>
+                        <td>{ROLES[row.role]}</td>
+                        <td className={row.status === "ready" ? "text-(--success)" : "text-(--danger)"}>{row.message}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          ) : null}
+        </Modal>
+      ) : null}
     </div>
   );
 }

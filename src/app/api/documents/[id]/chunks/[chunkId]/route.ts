@@ -25,12 +25,12 @@ export async function PATCH(
 ) {
   const session = await auth();
   if (!session?.user?.id) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return NextResponse.json({ error: "Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại." }, { status: 401 });
   }
 
   const { id, chunkId } = await context.params;
   if (!(await canModifySource(session.user, id))) {
-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    return NextResponse.json({ error: "Bạn không có quyền sửa văn bản này." }, { status: 403 });
   }
 
   const [source] = await db
@@ -39,11 +39,11 @@ export async function PATCH(
     .where(eq(sources.id, id))
     .limit(1);
   if (!source) {
-    return NextResponse.json({ error: "Document not found" }, { status: 404 });
+    return NextResponse.json({ error: "Không tìm thấy văn bản này." }, { status: 404 });
   }
   if (source.status !== "completed") {
     return NextResponse.json(
-      { error: "Wait until document processing is complete before editing chunks." },
+      { error: "Văn bản đang được xử lý. Hãy sửa sau khi xử lý xong." },
       { status: 409 },
     );
   }
@@ -51,7 +51,7 @@ export async function PATCH(
   const parsed = updateSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
     return NextResponse.json(
-      { error: "Invalid chunk update", details: parsed.error.flatten() },
+      { error: "Nội dung không được để trống, và tên mục dài tối đa 200 ký tự.", details: parsed.error.flatten() },
       { status: 400 },
     );
   }
@@ -64,7 +64,7 @@ export async function PATCH(
     )
     .limit(1);
   if (!chunk) {
-    return NextResponse.json({ error: "Chunk not found" }, { status: 404 });
+    return NextResponse.json({ error: "Không tìm thấy mục này." }, { status: 404 });
   }
 
   const headingPath = renameHeading(chunk.metadata, parsed.data.heading);
@@ -116,7 +116,7 @@ export async function PATCH(
     return NextResponse.json(
       {
         error:
-          "The document started processing while you were editing. Reopen it after processing finishes and save your changes again.",
+          "Văn bản được xử lý lại trong lúc bạn sửa nên chưa lưu. Hãy mở lại khi xử lý xong rồi lưu lần nữa.",
       },
       { status: 409 },
     );
@@ -127,7 +127,7 @@ export async function PATCH(
     try {
       await enqueueChunkIndexJob(id, chunkId);
       warning =
-        "Nội dung đã được lưu, nhưng chưa sẵn sàng đầy đủ cho chat và tìm kiếm. Hệ thống đang cập nhật chỉ mục nền; vui lòng chờ trước khi dựa vào kết quả liên quan đến đoạn này.";
+        "Hệ thống đang cập nhật phần tìm kiếm. Trong lúc chờ, hỏi đáp có thể bỏ sót mục này.";
     } catch (error) {
       console.error("Could not queue chunk indexing:", error);
       const failedMetadata = { ...metadata, indexingStatus: "failed" as const };
@@ -146,11 +146,11 @@ export async function PATCH(
           metadata: documentChunks.metadata,
         });
       warning =
-        "Nội dung đã được lưu nhưng không thể lên lịch cập nhật chỉ mục. Chat và tìm kiếm có thể tiếp tục dùng chỉ mục cũ.";
+        "Chưa cập nhật được phần tìm kiếm nên hỏi đáp có thể bỏ sót mục này. Hãy bấm Xử lý lại sau ít phút.";
     }
   } else if (contentChanged) {
     warning =
-      "Nội dung đã được lưu nhưng chưa thể cập nhật chỉ mục vì Gemini chưa được cấu hình. Chat và tìm kiếm có thể không phản ánh thay đổi này.";
+      "Hệ thống chưa nối với mô hình AI nên hỏi đáp có thể bỏ sót mục này.";
   }
 
   return NextResponse.json({

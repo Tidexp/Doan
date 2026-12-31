@@ -15,11 +15,14 @@ import {
   ChevronRight,
   ChevronUp,
   ExternalLink,
-  FileText,
   LoaderCircle,
   Search,
   X,
 } from "lucide-react";
+import { splitTitle } from "@/lib/library";
+import { blocksOf, markBlocks, quotedRanges, searchRanges } from "@/lib/quotes";
+import { DocTitle } from "./doc-title";
+import { Passage, placeId } from "./passage";
 
 export function pageLabel(citation: { pageStart?: number; pageEnd?: number }) {
   if (!citation.pageStart) return "";
@@ -27,12 +30,6 @@ export function pageLabel(citation: { pageStart?: number; pageEnd?: number }) {
     ? `tr. ${citation.pageStart}–${citation.pageEnd}`
     : `tr. ${citation.pageStart}`;
 }
-
-
-export function escapeRegExp(value: string) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 
 /* ------------------------------------------------------------------ */
 /* Resizable sidebars                                                  */
@@ -193,16 +190,13 @@ export function ChunkPicker({
     if (target) onSelect(target.chunkIndex);
   };
 
+  const arrow =
+    "flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-(--field-line) hover:bg-(--hover-bg) disabled:opacity-35";
+
   return (
     <div ref={rootRef} className="relative flex items-center gap-1.5">
-      <button
-        type="button"
-        onClick={() => go(-1)}
-        disabled={position <= 0 || loading}
-        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-(--border) text-(--text-secondary) transition hover:bg-(--hover-bg) disabled:opacity-40"
-        title="Đoạn trước"
-      >
-        <ChevronLeft size={16} />
+      <button type="button" onClick={() => go(-1)} disabled={position <= 0 || loading} className={arrow} title="Mục trước">
+        <ChevronLeft size={18} />
       </button>
 
       <button
@@ -210,73 +204,57 @@ export function ChunkPicker({
         onClick={() => setOpen((value) => !value)}
         aria-expanded={open}
         aria-haspopup="listbox"
-        className={`flex h-9 min-w-0 flex-1 items-center gap-2 rounded-lg border bg-(--surface-elevated) px-3 text-left text-sm transition ${
-          open ? "border-(--accent)" : "border-(--border) hover:border-(--text-tertiary)"
-        }`}
+        className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-lg border border-(--field-line) bg-(--surface-elevated) px-3 text-left text-sm hover:bg-(--hover-bg)"
       >
-        <span className="shrink-0 font-mono text-xs text-(--text-tertiary)">
-          {current ? `${position + 1}/${outline.length}` : `–/${outline.length}`}
+        <span className="min-w-0 flex-1 truncate">
+          {current ? current.heading || "Phần mở đầu" : "Chọn mục"}
         </span>
-        <span className="min-w-0 flex-1 truncate font-medium">
-          {current
-            ? current.heading || current.preview || `Đoạn ${current.chunkIndex + 1}`
-            : "Chọn đoạn"}
+        <span className="shrink-0 text-xs tabular-nums text-(--text-tertiary)">
+          {current ? `${position + 1}/${outline.length}` : outline.length}
         </span>
-        <ChevronDown
-          size={16}
-          className={`shrink-0 text-(--text-tertiary) transition-transform ${open ? "rotate-180" : ""}`}
-        />
+        <ChevronDown size={16} className={`shrink-0 transition-transform ${open ? "rotate-180" : ""}`} />
       </button>
 
       <button
         type="button"
         onClick={() => go(1)}
         disabled={position < 0 || position >= outline.length - 1 || loading}
-        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-(--border) text-(--text-secondary) transition hover:bg-(--hover-bg) disabled:opacity-40"
-        title="Đoạn sau"
+        className={arrow}
+        title="Mục sau"
       >
-        <ChevronRight size={16} />
+        <ChevronRight size={18} />
       </button>
 
       {open && (
-        <div className="absolute inset-x-0 top-full z-30 mt-1.5 overflow-hidden rounded-xl border border-(--border) bg-(--surface-elevated) shadow-xl shadow-black/10">
+        <div className="absolute inset-x-0 top-full z-30 mt-1.5 overflow-hidden rounded-xl border border-(--border) bg-(--surface-elevated) shadow-(--shadow-soft)">
           <div className="flex items-center gap-2 border-b border-(--border) p-2">
-            <div className="relative flex-1">
-              <Search
-                size={14}
-                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-(--text-tertiary)"
-              />
-              <input
-                autoFocus
-                value={filter}
-                onChange={(event) => setFilter(event.target.value)}
-                placeholder="Lọc theo số, tiêu đề, nội dung…"
-                className="h-8 w-full rounded-md border border-(--border) bg-(--surface) pl-8 pr-2 text-xs outline-none focus:border-(--accent)"
-              />
-            </div>
+            <input
+              autoFocus
+              type="search"
+              value={filter}
+              onChange={(event) => setFilter(event.target.value)}
+              placeholder="Lọc mục lục"
+              aria-label="Lọc mục lục"
+              className="field min-h-9 flex-1 py-1 text-sm"
+            />
             <button
               type="button"
               onClick={() => setOnlyCited((value) => !value)}
-              className={`h-8 shrink-0 rounded-md border px-2 text-xs font-medium transition ${
-                onlyCited
-                  ? "border-(--accent) bg-(--accent-light) text-(--accent)"
-                  : "border-(--border) text-(--text-secondary) hover:bg-(--hover-bg)"
-              }`}
+              aria-pressed={onlyCited}
+              className="unit-tag min-h-9 shrink-0"
             >
               {markedFilterLabel}
             </button>
           </div>
-          <ul role="listbox" className="max-h-72 overflow-y-auto p-1">
+          <ul role="listbox" className="max-h-80 overflow-y-auto">
             {visible.length === 0 && (
-              <li className="px-3 py-6 text-center text-xs text-(--text-tertiary)">
-                Không có đoạn phù hợp
-              </li>
+              <li className="px-3 py-6 text-center text-sm text-(--text-secondary)">Không có mục nào khớp.</li>
             )}
             {visible.map((chunk) => {
               const selected = chunk.chunkIndex === currentIndex;
               const refs = citedIndexes.get(chunk.chunkIndex);
               return (
-                <li key={chunk.chunkId}>
+                <li key={chunk.chunkId} className="border-b border-(--border) last:border-0">
                   <button
                     ref={selected ? activeRef : undefined}
                     type="button"
@@ -286,38 +264,24 @@ export function ChunkPicker({
                       onSelect(chunk.chunkIndex);
                       setOpen(false);
                     }}
-                    className={`flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition ${
+                    className={`flex w-full items-start gap-2.5 px-3 py-2 text-left ${
                       selected ? "bg-(--accent-light)" : "hover:bg-(--hover-bg)"
                     }`}
                   >
-                    <span
-                      className={`mt-0.5 w-7 shrink-0 text-right font-mono text-xs ${
-                        selected ? "text-(--accent)" : "text-(--text-tertiary)"
-                      }`}
-                    >
-                      {chunk.chunkIndex + 1}
-                    </span>
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm font-medium text-(--text)">
-                        {chunk.heading || `Đoạn ${chunk.chunkIndex + 1}`}
-                      </span>
-                      <span className="line-clamp-1 text-xs text-(--text-secondary)">
-                        {chunk.preview}
-                      </span>
+                      <span className="block text-sm font-medium">{chunk.heading || "Phần mở đầu"}</span>
+                      <span className="line-clamp-1 text-xs text-(--text-secondary)">{chunk.preview}</span>
                     </span>
-                    {refs && (
-                      <span className="flex shrink-0 gap-0.5">
+                    {refs ? (
+                      <span className="flex shrink-0 gap-1">
                         {refs.map((ref) => (
-                          <span
-                            key={ref}
-                            className="rounded bg-(--accent) px-1 font-mono text-[10px] font-semibold text-(--accent-fg)"
-                          >
-                            {ref}
+                          <span key={ref} className="cite">
+                            {ref.replace("#", "")}
                           </span>
                         ))}
                       </span>
-                    )}
-                    {selected && <Check size={14} className="mt-0.5 shrink-0 text-(--accent)" />}
+                    ) : null}
+                    {selected && <Check size={16} className="mt-0.5 shrink-0 text-(--accent)" />}
                   </button>
                 </li>
               );
@@ -343,6 +307,8 @@ export type SourceRef = {
   /** null = open the document at its first chunk. */
   chunkId: string | null;
   title: string;
+  /** What was taken from this place: its words are highlighted in the text. */
+  quoted?: string;
 };
 
 type ChunkOutline = {
@@ -372,15 +338,17 @@ export function SourcePanel({
   active,
   onSelectRef,
   onClose,
-  markText = (ref) => `Được trích dẫn [${ref.label}]`,
-  markedFilterLabel = "Chỉ trích dẫn",
+  departmentOf,
+  markText = (ref) => `Căn cứ ${ref.label.replace("#", "")} của câu trả lời`,
+  markedFilterLabel = "Chỉ mục được trích",
   storageKey = "chat.sourceWidth",
 }: {
   refs: SourceRef[];
   active: SourceRef;
   onSelectRef: (ref: SourceRef) => void;
   onClose: () => void;
-  /** Badge on a chunk that one of `refs` points at. */
+  departmentOf?: (sourceId: string) => string | null | undefined;
+  /** Note on a chunk that one of `refs` points at. */
   markText?: (ref: SourceRef) => string;
   markedFilterLabel?: string;
   storageKey?: string;
@@ -393,7 +361,6 @@ export function SourcePanel({
   const [chunkError, setChunkError] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
   const [searchMatchIndex, setSearchMatchIndex] = useState(0);
-  const searchMatchRefs = useRef<HTMLElement[]>([]);
   const outlineCache = useRef(new Map<string, ChunkOutline[]>());
   const chunkRequest = useRef(0);
   const shownSource = useRef<string | null>(null);
@@ -401,7 +368,6 @@ export function SourcePanel({
   function resetSearch() {
     setSearchTerm("");
     setSearchMatchIndex(0);
-    searchMatchRefs.current = [];
   }
 
   const loadOutline = useCallback(async (sourceId: string) => {
@@ -482,25 +448,30 @@ export function SourcePanel({
     return map;
   }, [active.sourceId, refs, outline]);
 
-  const trimmedSearch = searchTerm.trim();
-  const searchMatchCount =
-    chunk && trimmedSearch
-      ? chunk.content.match(new RegExp(escapeRegExp(trimmedSearch), "gi"))?.length ?? 0
-      : 0;
-
-  useEffect(() => {
-    if (searchMatchCount > 0) {
-      searchMatchRefs.current[searchMatchIndex]?.scrollIntoView({
-        block: "center",
-        behavior: "smooth",
-      });
-    }
-  }, [searchMatchCount, searchMatchIndex]);
-
   const viewingRef = chunk && refs.find((r) => r.chunkId === chunk.chunkId);
+  const { name, unit } = splitTitle(chunk?.title ?? active.title);
+
+  const trimmedSearch = searchTerm.trim();
+  /** Highlighted: the words searched for, or else the ones that were quoted. */
+  const blocks = useMemo(
+    () =>
+      markBlocks(blocksOf(chunk?.content ?? "", chunk?.heading, chunk?.title), (text) =>
+        trimmedSearch ? searchRanges(text, trimmedSearch) : quotedRanges(text, viewingRef?.quoted ?? ""),
+      ),
+    [chunk, trimmedSearch, viewingRef?.quoted],
+  );
+  const placeCount = blocks.reduce((sum, block) => sum + block.ranges.length, 0);
+  const searchMatchCount = trimmedSearch ? placeCount : 0;
+
+  // Bring the highlighted words into view.
+  useEffect(() => {
+    if (!placeCount) return;
+    document.getElementById(placeId(searchMatchIndex))?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }, [blocks, placeCount, searchMatchIndex]);
 
   return (
     <aside
+      aria-label="Nguồn trích dẫn"
       style={{ width: `min(${panel.width}px, 100vw)` }}
       className="fixed inset-y-0 right-0 z-40 flex shrink-0 flex-col border-l border-(--border) bg-(--surface) shadow-2xl lg:relative lg:z-auto lg:shadow-none"
     >
@@ -511,23 +482,19 @@ export function SourcePanel({
         onDoubleClick={panel.reset}
       />
 
-      {/* Header */}
-      <div className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-(--border) px-4">
-        <div className="flex min-w-0 items-center gap-2">
-          <FileText size={16} className="shrink-0 text-(--accent)" />
-          <h3 className="truncate text-sm font-semibold text-(--text)" title={active.title}>
-            {chunk?.title ?? active.title}
+      <div className="shrink-0 space-y-3 border-b border-(--border) bg-(--bg) px-4 pb-3 pt-3.5">
+        <div className="flex items-start gap-2">
+          <h3 className="min-w-0 flex-1 font-semibold leading-6">
+            <DocTitle title={chunk?.title ?? active.title} departmentId={departmentOf?.(active.sourceId)} />
           </h3>
-        </div>
-        <div className="flex shrink-0 items-center gap-0.5">
           <a
             href={`/documents/${active.sourceId}`}
             target="_blank"
             rel="noopener noreferrer"
             className="rounded-md p-1.5 text-(--text-secondary) hover:bg-(--hover-bg) hover:text-(--accent)"
-            title="Mở tài liệu đầy đủ"
+            title="Mở cả văn bản trong thẻ mới"
           >
-            <ExternalLink size={16} />
+            <ExternalLink size={18} />
           </a>
           <button
             type="button"
@@ -535,41 +502,33 @@ export function SourcePanel({
             className="rounded-md p-1.5 text-(--text-secondary) hover:bg-(--hover-bg)"
             title="Đóng"
           >
-            <X size={17} />
+            <X size={19} />
           </button>
         </div>
-      </div>
 
-      {/* Reference tabs */}
-      {refs.length > 1 && (
-        <div className="flex shrink-0 gap-1 overflow-x-auto border-b border-(--border) px-3 py-2">
-          {refs.map((ref) => {
-            const selected = viewingRef ? viewingRef.key === ref.key : active.key === ref.key;
-            return (
+        {/* The other places of the same answer */}
+        {refs.length > 1 ? (
+          <div className="-mx-4 flex gap-1.5 overflow-x-auto px-4 pb-1">
+            {refs.map((ref) => (
               <button
                 key={ref.key}
                 type="button"
                 onClick={() => onSelectRef(ref)}
                 title={ref.title}
-                className={`shrink-0 rounded-md px-2 py-1 font-mono text-xs font-semibold transition ${
-                  selected
-                    ? "bg-(--accent) text-(--accent-fg)"
-                    : "bg-(--surface-elevated) text-(--text-secondary) hover:bg-(--accent-light) hover:text-(--accent)"
-                }`}
+                aria-pressed={viewingRef ? viewingRef.key === ref.key : active.key === ref.key}
+                className="unit-tag min-h-8 shrink-0"
               >
-                {ref.label}
+                <b>{ref.label.replace("#", "")}</b>
+                <span className="max-w-44 truncate">{splitTitle(ref.title).unit || ref.title}</span>
               </button>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Chunk picker + search */}
-      <div className="shrink-0 space-y-2 border-b border-(--border) p-3">
-        {outlineLoading ? (
-          <div className="flex h-9 items-center gap-2 px-1 text-xs text-(--text-tertiary)">
-            <LoaderCircle size={14} className="animate-spin" /> Đang tải mục lục…
+            ))}
           </div>
+        ) : null}
+
+        {outlineLoading ? (
+          <p className="flex h-10 items-center gap-2 text-sm text-(--text-secondary)">
+            <LoaderCircle size={15} className="animate-spin" /> Đang tải mục lục…
+          </p>
         ) : outline.length > 0 ? (
           <ChunkPicker
             outline={outline}
@@ -582,18 +541,15 @@ export function SourcePanel({
         ) : null}
 
         <div className="relative">
-          <Search
-            className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-(--text-tertiary)"
-            size={14}
-          />
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-(--text-tertiary)" size={15} />
           <input
             type="search"
-            placeholder="Tìm trong đoạn…"
+            placeholder="Tìm chữ trong mục này"
+            aria-label="Tìm chữ trong mục này"
             value={searchTerm}
             onChange={(e) => {
               setSearchTerm(e.target.value);
               setSearchMatchIndex(0);
-              searchMatchRefs.current = [];
             }}
             onKeyDown={(e) => {
               if (e.key !== "Enter") return;
@@ -605,105 +561,69 @@ export function SourcePanel({
                   : (current + 1) % searchMatchCount,
               );
             }}
-            className="h-8 w-full rounded-md border border-(--border) bg-(--surface-elevated) pl-8 pr-24 text-xs outline-none transition focus:border-(--accent)"
+            className="field min-h-9 py-1 pl-8 pr-24 text-sm"
           />
           {trimmedSearch && (
-            <div className="absolute right-1 top-1/2 flex -translate-y-1/2 items-center gap-0.5 text-[11px] text-(--text-secondary)">
-              <span className="px-1">
+            <div className="absolute right-7 top-1/2 flex -translate-y-1/2 items-center gap-0.5 text-xs text-(--text-secondary)">
+              <span className="px-1 tabular-nums">
                 {searchMatchCount ? `${searchMatchIndex + 1}/${searchMatchCount}` : "0"}
               </span>
               <button
                 type="button"
+                aria-label="Chỗ trước"
                 disabled={!searchMatchCount}
                 onClick={() =>
                   setSearchMatchIndex((c) => (c - 1 + searchMatchCount) % searchMatchCount)
                 }
-                className="rounded p-0.5 hover:bg-(--hover-bg) disabled:opacity-40"
+                className="rounded p-1 hover:bg-(--hover-bg) disabled:opacity-40"
               >
-                <ChevronUp size={13} />
+                <ChevronUp size={14} />
               </button>
               <button
                 type="button"
+                aria-label="Chỗ sau"
                 disabled={!searchMatchCount}
                 onClick={() => setSearchMatchIndex((c) => (c + 1) % searchMatchCount)}
-                className="rounded p-0.5 hover:bg-(--hover-bg) disabled:opacity-40"
+                className="rounded p-1 hover:bg-(--hover-bg) disabled:opacity-40"
               >
-                <ChevronDown size={13} />
+                <ChevronDown size={14} />
               </button>
             </div>
           )}
         </div>
       </div>
 
-      {/* Content */}
-      <div className="min-h-0 flex-1 overflow-y-auto p-4">
+      {/* The page itself */}
+      <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
         {chunkLoading && !chunk ? (
           <div className="flex h-full items-center justify-center">
             <LoaderCircle className="animate-spin text-(--accent)" size={26} />
           </div>
         ) : chunkError ? (
-          <div className="rounded-lg border border-(--danger) bg-(--danger-light) p-3 text-sm text-(--danger)">
+          <p role="alert" className="border-2 border-(--danger) bg-(--danger-light) p-3 text-sm">
             {chunkError}
-          </div>
+          </p>
         ) : chunk ? (
-          <div className={`space-y-3 transition-opacity ${chunkLoading ? "opacity-50" : ""}`}>
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="rounded-md bg-(--surface-elevated) px-2 py-0.5 font-mono text-(--text-secondary)">
-                Đoạn {chunk.chunkIndex + 1}
-              </span>
-              {chunk.pageStart && (
-                <span className="rounded-md bg-(--surface-elevated) px-2 py-0.5 text-(--text-secondary)">
-                  {pageLabel({ pageStart: chunk.pageStart, pageEnd: chunk.pageEnd ?? undefined })}
-                </span>
-              )}
-              {viewingRef ? (
-                <span className="rounded-md bg-(--accent-light) px-2 py-0.5 font-medium text-(--accent)">
-                  {markText(viewingRef)}
-                </span>
-              ) : (
-                <span className="rounded-md bg-(--surface-elevated) px-2 py-0.5 text-(--text-tertiary)">
-                  Ngữ cảnh lân cận
-                </span>
-              )}
-            </div>
-            {chunk.heading && (
-              <h4 className="text-base font-semibold leading-snug text-(--text)">
-                {chunk.heading}
-              </h4>
-            )}
-            <div
-              className={`whitespace-pre-wrap rounded-lg border-l-2 py-1 pl-4 text-sm leading-7 text-(--text) ${
-                viewingRef ? "border-(--accent)" : "border-(--border)"
-              }`}
-            >
-              {trimmedSearch
-                ? (() => {
-                    let matchIndex = 0;
-                    return chunk.content
-                      .split(new RegExp(`(${escapeRegExp(trimmedSearch)})`, "gi"))
-                      .map((part, index) => {
-                        if (part.toLowerCase() !== trimmedSearch.toLowerCase()) return part;
-                        const currentMatchIndex = matchIndex++;
-                        return (
-                          <mark
-                            key={`match-${index}`}
-                            ref={(element) => {
-                              if (element) searchMatchRefs.current[currentMatchIndex] = element;
-                            }}
-                            className={`rounded px-0.5 text-(--text) ${
-                              currentMatchIndex === searchMatchIndex
-                                ? "bg-(--warning)"
-                                : "bg-(--warning-light)"
-                            }`}
-                          >
-                            {part}
-                          </mark>
-                        );
-                      });
-                  })()
-                : chunk.content}
-            </div>
-          </div>
+          <>
+            <p className="mb-3 text-sm text-(--text-secondary)">
+              {viewingRef ? markText(viewingRef) : "Mục này không được câu trả lời trích"}
+            </p>
+            <article className={`sheet px-7 py-8 text-[17px] leading-[1.65] transition-opacity sm:px-9 ${chunkLoading ? "opacity-50" : ""}`}>
+              <header className="text-center">
+                <p className="font-bold uppercase">{name}</p>
+                {unit ? <p>{unit}</p> : null}
+                <span aria-hidden className="mx-auto mt-2 block w-24 border-t border-current" />
+              </header>
+              <div className="mt-6">
+                <Passage blocks={blocks} current={trimmedSearch ? searchMatchIndex : undefined} />
+              </div>
+              {chunk.pageStart ? (
+                <footer className="mt-8 text-center text-[15px]">
+                  {pageLabel({ pageStart: chunk.pageStart, pageEnd: chunk.pageEnd ?? undefined }).replace("tr.", "Trang")}
+                </footer>
+              ) : null}
+            </article>
+          </>
         ) : null}
       </div>
     </aside>

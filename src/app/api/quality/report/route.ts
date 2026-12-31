@@ -20,7 +20,7 @@ const body = z.object({
 export async function POST(request: Request) {
   const session = await auth();
   const user = session?.user;
-  if (!user?.id) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  if (!user?.id) return NextResponse.json({ error: "Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại." }, { status: 401 });
   if (user.role === "guest") {
     return NextResponse.json({ error: "Tài khoản khách không gửi được báo cáo." }, { status: 403 });
   }
@@ -51,7 +51,7 @@ export async function POST(request: Request) {
 /** Withdraw one's own report. ?key=... */
 export async function DELETE(request: Request) {
   const session = await auth();
-  if (!session?.user?.id) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  if (!session?.user?.id) return NextResponse.json({ error: "Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại." }, { status: 401 });
   const key = new URL(request.url).searchParams.get("key");
   if (!key) return NextResponse.json({ error: "Thiếu mã cảnh báo." }, { status: 400 });
   await db

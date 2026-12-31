@@ -23,7 +23,7 @@ const HISTORY_MESSAGES = 6;
 export async function GET() {
   const session = await auth();
   if (!session?.user?.id) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return NextResponse.json({ error: "Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại." }, { status: 401 });
   }
   const rows = await db
     .select()
@@ -36,7 +36,7 @@ export async function GET() {
 export async function POST(request: Request) {
   const session = await auth();
   if (!session?.user?.id) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return NextResponse.json({ error: "Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại." }, { status: 401 });
   }
 
   const body = (await request.json().catch(() => null)) as {
@@ -46,14 +46,14 @@ export async function POST(request: Request) {
     stream?: boolean;
   } | null;
   if (!body) {
-    return NextResponse.json({ error: "Invalid request" }, { status: 400 });
+    return NextResponse.json({ error: "Yêu cầu không hợp lệ." }, { status: 400 });
   }
   if (
     body.conversationId !== undefined &&
     !z.string().uuid().safeParse(body.conversationId).success
   ) {
     return NextResponse.json(
-      { error: "Invalid conversation ID" },
+      { error: "Không tìm thấy cuộc trò chuyện này." },
       { status: 400 },
     );
   }
@@ -64,7 +64,7 @@ export async function POST(request: Request) {
     .safeParse(body.contextSourceIds);
   if (!contextSourceIdsResult.success) {
     return NextResponse.json(
-      { error: "Invalid context file IDs" },
+      { error: "Văn bản đã chọn không hợp lệ." },
       { status: 400 },
     );
   }
@@ -73,7 +73,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Câu hỏi quá dài (tối đa 4000 ký tự)." }, { status: 400 });
   }
   if (!question) {
-    return NextResponse.json({ error: "Missing question" }, { status: 400 });
+    return NextResponse.json({ error: "Bạn chưa nhập câu hỏi." }, { status: 400 });
   }
 
   if (body.conversationId) {
@@ -89,7 +89,7 @@ export async function POST(request: Request) {
       .limit(1);
     if (!conversation) {
       return NextResponse.json(
-        { error: "Conversation not found" },
+        { error: "Không tìm thấy cuộc trò chuyện này." },
         { status: 404 },
       );
     }
@@ -101,7 +101,7 @@ export async function POST(request: Request) {
   if (selectedSourceIds?.length) {
     if (selectedSourceIds.some((id) => !accessibleSourceIds.includes(id))) {
       return NextResponse.json(
-        { error: "Context file not found or unavailable" },
+        { error: "Văn bản đã chọn không còn, hoặc bạn không có quyền xem." },
         { status: 404 },
       );
     }
@@ -116,7 +116,7 @@ export async function POST(request: Request) {
       );
     if (contextSources.length !== selectedSourceIds.length) {
       return NextResponse.json(
-        { error: "Context file not found or unavailable" },
+        { error: "Văn bản đã chọn không còn, hoặc bạn không có quyền xem." },
         { status: 404 },
       );
     }

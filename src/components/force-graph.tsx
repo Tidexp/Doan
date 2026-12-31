@@ -3,19 +3,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Maximize2, Minus, Plus } from "lucide-react";
 
-/**
- * Interactive node-link graph in the style of the Neo4j Browser: round nodes
- * with their caption inside, relationship labels along the edges, arrows,
- * a live force simulation, drag / zoom / pan, legend chips per node kind.
- */
-
 export type ForceNode = {
   id: string;
+  /** Its name; what follows a line break is printed bold on a line of its own (the version of a document). */
   label: string;
   kind: string;
-  /** Relative importance: radius grows with it. */
+  /** Relative importance: a point grows with it. */
   weight?: number;
-  /** Red ring (e.g. an unresolved conflict). */
+  /** Red ring (an unresolved conflict). */
   alert?: boolean;
   /** Tooltip. */
   title?: string;
@@ -30,80 +25,113 @@ export type ForceEdge = {
   label?: string;
   tone?: EdgeTone;
   dashed?: boolean;
-  /** Stroke width multiplier (edge weight). */
+  /** Stroke width multiplier. */
   weight?: number;
   title?: string;
 };
 
-export type NodeKind = { label: string; color: string; text?: string };
+/** `file`: drawn as the spine of a box file, for documents. */
+export type NodeKind = { label: string; color: string; shape?: "file" };
 
-/** Neo4j Browser's default label palette. */
-export const NEO_COLORS = {
-  orange: "#F79767",
-  blue: "#57C7E3",
-  green: "#8DCC93",
-  purple: "#C990C0",
-  beige: "#D9C8AE",
-  red: "#F16667",
-  yellow: "#FFC454",
-  steel: "#4C8EDA",
+const TONES: Record<EdgeTone, string> = {
+  default: "var(--field-line)",
+  danger: "var(--danger)",
+  warning: "var(--warning)",
+  success: "var(--success)",
+  muted: "color-mix(in srgb, var(--field-line) 45%, var(--bg))",
 };
 
-const EDGE_COLORS: Record<EdgeTone, string> = {
-  default: "#A5ABB6",
-  danger: "#E0533F",
-  warning: "#D9A21B",
-  success: "#4C9A5E",
-  muted: "#C3C8D0",
-};
-
-type Sim = { x: number; y: number; vx: number; vy: number; fixed: boolean };
+type Point = { x: number; y: number; vx: number; vy: number; fixed: boolean };
 type View = { x: number; y: number; k: number };
+type Box = { left: number; top: number; right: number; bottom: number };
+type Label = { id: string; x: number; y: number; lines: string[]; bold: boolean };
 
-function radiusOf(node: ForceNode, maxWeight: number) {
-  const w = Math.max(0, node.weight ?? 1);
-  return 22 + 14 * Math.sqrt(w / Math.max(1, maxWeight));
+/* ---------------- Layout ---------------- */
+
+/** Where a point starts, from its id, so that the same graph always looks the same. */
+function startOf(id: string, i: number): Point {
+  let hash = 0;
+  for (const c of id) hash = (hash * 31 + c.charCodeAt(0)) | 0;
+  const angle = ((hash >>> 0) % 360) * (Math.PI / 180) + i;
+  const distance = 60 + ((hash >>> 8) % 140);
+  return { x: Math.cos(angle) * distance, y: Math.sin(angle) * distance, vx: 0, vy: 0, fixed: false };
 }
 
-/** Deterministic start position from the id, so the picture is stable. */
-function seedPosition(id: string, i: number) {
-  let h = 0;
-  for (const c of id) h = (h * 31 + c.charCodeAt(0)) | 0;
-  const angle = ((h >>> 0) % 360) * (Math.PI / 180) + i;
-  const dist = 60 + ((h >>> 8) % 140);
-  return { x: Math.cos(angle) * dist, y: Math.sin(angle) * dist };
-}
-
-/** Caption inside a circle: up to two lines, ellipsis on overflow. */
-function captionLines(text: string, r: number) {
-  const perLine = Math.max(4, Math.floor((2 * r - 8) / 5.8));
-  const words = text.split(/\s+/).filter(Boolean);
-  const lines: string[] = [];
-  let line = "";
-  for (const word of words) {
-    const next = line ? `${line} ${word}` : word;
-    if (next.length <= perLine) line = next;
-    else {
-      if (line) lines.push(line);
-      line = word;
+/** One step of the layout: points push each other away, links pull, everything drifts to the middle. */
+function step(points: Map<string, Point>, links: ForceEdge[], radius: Map<string, number>, aspect: number, heat: number) {
+  const list = [...points];
+  for (let i = 0; i < list.length; i++) {
+    const [idA, a] = list[i];
+    for (let j = i + 1; j < list.length; j++) {
+      const [idB, b] = list[j];
+      const dx = b.x - a.x || 0.1;
+      const dy = b.y - a.y || 0.1;
+      const distance = Math.hypot(dx, dy);
+      let push = distance < 420 ? (1300 * heat) / distance / distance : 0;
+      const room = radius.get(idA)! + radius.get(idB)! + 52;
+      if (distance < room) push += ((room - distance) / distance) * 0.5;
+      a.vx -= dx * push;
+      a.vy -= dy * push;
+      b.vx += dx * push;
+      b.vy += dy * push;
     }
-    if (lines.length === 2) break;
   }
-  if (lines.length < 2 && line) lines.push(line);
-  const used = lines.join(" ").length;
-  const shown = lines.slice(0, 2).map((l) => (l.length > perLine ? `${l.slice(0, perLine - 1)}…` : l));
-  if (used < text.length && shown.length) {
-    const last = shown[shown.length - 1];
-    shown[shown.length - 1] = last.endsWith("…") ? last : `${last.slice(0, Math.max(1, perLine - 1))}…`;
+  for (const { source, target } of links) {
+    const a = points.get(source)!;
+    const b = points.get(target)!;
+    if (a === b) continue;
+    const distance = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+    const pull = ((distance - radius.get(source)! - radius.get(target)! - 95) / distance) * 0.06 * heat;
+    a.vx += (b.x - a.x) * pull;
+    a.vy += (b.y - a.y) * pull;
+    b.vx -= (b.x - a.x) * pull;
+    b.vy -= (b.y - a.y) * pull;
   }
-  return shown;
+  for (const p of points.values()) {
+    if (p.fixed) {
+      p.vx = p.vy = 0;
+      continue;
+    }
+    // Drawn in the shape of its frame: wide on a desk, high on a phone.
+    p.vx = (p.vx - p.x * 0.02 * Math.max(1, 1 / aspect) * heat) * 0.6;
+    p.vy = (p.vy - p.y * 0.02 * Math.max(1, aspect) * heat) * 0.6;
+    p.x += Math.max(-30, Math.min(30, p.vx));
+    p.y += Math.max(-30, Math.min(30, p.vy));
+  }
 }
+
+/* ---------------- Labels ---------------- */
+
+const LINE = 15;
+
+/** A text in lines of much the same length, 23 characters at most; "…" at the end if it needs more than `most`. */
+function wrap(text: string, most: number) {
+  const split = (width: number) => {
+    const lines = [""];
+    for (const word of text.split(/\s+/)) {
+      const line = lines[lines.length - 1];
+      if (line && line.length + word.length >= width) lines.push(word);
+      else lines[lines.length - 1] = line ? `${line} ${word}` : word;
+    }
+    return lines;
+  };
+  let lines = split(23);
+  for (let width = 22; width > 7; width--) {
+    const narrower = split(width);
+    if (narrower.length > lines.length) break;
+    lines = narrower;
+  }
+  return lines.length > most ? [...lines.slice(0, most - 1), `${lines[most - 1]}…`] : lines;
+}
+
+const meets = (a: Box, b: Box) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
 
 export function ForceGraph({
   nodes,
   edges,
   kinds,
   height = 520,
+  arrows = false,
   selectedNodeId,
   selectedEdgeId,
   onNodeClick,
@@ -115,6 +143,8 @@ export function ForceGraph({
   edges: ForceEdge[];
   kinds: Record<string, NodeKind>;
   height?: number;
+  /** The links have a direction. */
+  arrows?: boolean;
   selectedNodeId?: string | null;
   selectedEdgeId?: string | null;
   onNodeClick?: (node: ForceNode) => void;
@@ -123,454 +153,412 @@ export function ForceGraph({
   emptyText?: string;
 }) {
   const [hiddenKinds, setHiddenKinds] = useState<Set<string>>(new Set());
-  const visibleNodes = useMemo(() => nodes.filter((n) => !hiddenKinds.has(n.kind)), [nodes, hiddenKinds]);
-  const visibleIds = useMemo(() => new Set(visibleNodes.map((n) => n.id)), [visibleNodes]);
-  const visibleEdges = useMemo(
-    () => edges.filter((e) => visibleIds.has(e.source) && visibleIds.has(e.target)),
-    [edges, visibleIds],
-  );
-  const maxWeight = Math.max(1, ...visibleNodes.map((n) => n.weight ?? 1));
-
-  const sim = useRef(new Map<string, Sim>());
-  const alpha = useRef(1);
-  const frame = useRef<number | null>(null);
-  const stepRef = useRef<(() => void) | null>(null);
-  const fitted = useRef(false);
-  const svgRef = useRef<SVGSVGElement>(null);
-  const [, setTick] = useState(0);
-  const [view, setView] = useState<View>({ x: 0, y: 0, k: 1 });
-  const [width, setWidth] = useState(800);
   const [hover, setHover] = useState<string | null>(null);
+  const [view, setView] = useState<View>({ x: 0, y: 0, k: 1 });
+  const [, redraw] = useState(0);
 
-  // Track the container width (the SVG fills it).
-  useEffect(() => {
-    const el = svgRef.current;
-    if (!el) return;
-    const ro = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width || 800));
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
+  const shown = useMemo(() => nodes.filter((n) => !hiddenKinds.has(n.kind)), [nodes, hiddenKinds]);
+  const links = useMemo(() => {
+    const ids = new Set(shown.map((n) => n.id));
+    return edges.filter((e) => ids.has(e.source) && ids.has(e.target));
+  }, [edges, shown]);
+  const radius = useMemo(() => {
+    const most = Math.max(1, ...shown.map((n) => n.weight ?? 1));
+    return new Map(shown.map((n) => [n.id, 9 + 14 * Math.sqrt(Math.max(0, n.weight ?? 1) / most)]));
+  }, [shown]);
+
+  const frameRef = useRef<HTMLDivElement>(null);
+  const points = useRef(new Map<string, Point>());
+  const heat = useRef(0);
+  const animation = useRef<number | null>(null);
+  /** The user has moved the drawing: leave it where it is. */
+  const moved = useRef(false);
+
+  const aspect = useCallback(() => Math.min(2.4, (frameRef.current?.clientWidth || height) / height), [height]);
 
   const fit = useCallback(() => {
-    const pts = visibleNodes.map((n) => ({ p: sim.current.get(n.id), r: radiusOf(n, maxWeight) })).filter((x) => x.p);
-    if (!pts.length) return;
-    const minX = Math.min(...pts.map(({ p, r }) => p!.x - r));
-    const maxX = Math.max(...pts.map(({ p, r }) => p!.x + r));
-    const minY = Math.min(...pts.map(({ p, r }) => p!.y - r));
-    const maxY = Math.max(...pts.map(({ p, r }) => p!.y + r));
-    const pad = 40;
-    const k = Math.min(2, (width - pad * 2) / Math.max(1, maxX - minX), (height - pad * 2) / Math.max(1, maxY - minY));
-    setView({ k, x: width / 2 - ((minX + maxX) / 2) * k, y: height / 2 - ((minY + maxY) / 2) * k });
-  }, [visibleNodes, maxWeight, width, height]);
+    const all = [...points.current.values()];
+    const width = frameRef.current?.clientWidth || 800;
+    if (!all.length) return;
+    const [left, right] = [Math.min(...all.map((p) => p.x)), Math.max(...all.map((p) => p.x))];
+    const [top, bottom] = [Math.min(...all.map((p) => p.y)), Math.max(...all.map((p) => p.y))];
+    // Room for the names at the edges.
+    const k = Math.min(1.7, (width - 170) / Math.max(1, right - left), (height - 130) / Math.max(1, bottom - top));
+    setView({ k, x: width / 2 - ((left + right) / 2) * k, y: (height - 30) / 2 - ((top + bottom) / 2) * k });
+  }, [height]);
 
-  // (Re)start the simulation when the graph changes; keep known positions.
+  // A new graph is laid out at once; points that were there before stay near their place.
   useEffect(() => {
-    const next = new Map<string, Sim>();
-    visibleNodes.forEach((n, i) => {
-      const old = sim.current.get(n.id);
-      next.set(n.id, old ?? { ...seedPosition(n.id, i), vx: 0, vy: 0, fixed: false });
-    });
-    sim.current = next;
-    alpha.current = 1;
-    fitted.current = false;
-
-    const radius = new Map(visibleNodes.map((n) => [n.id, radiusOf(n, maxWeight)]));
-    const step = () => {
-      const a = alpha.current;
-      const list = [...sim.current.entries()];
-      // Repulsion + collision.
-      for (let i = 0; i < list.length; i++) {
-        const [ida, pa] = list[i];
-        for (let j = i + 1; j < list.length; j++) {
-          const [idb, pb] = list[j];
-          let dx = pb.x - pa.x;
-          let dy = pb.y - pa.y;
-          let d2 = dx * dx + dy * dy;
-          if (d2 < 0.01) {
-            dx = 0.1;
-            dy = 0.1;
-            d2 = 0.02;
-          }
-          const d = Math.sqrt(d2);
-          // 1/d falloff (like d3 many-body) keeps clusters apart at long range.
-          const f = d < 420 ? (-1100 * a) / d : 0; // limited range, as d3 distanceMax
-          let fx = (dx / d) * f;
-          let fy = (dy / d) * f;
-          const minDist = (radius.get(ida) ?? 25) + (radius.get(idb) ?? 25) + 30;
-          if (d < minDist) {
-            const push = ((minDist - d) / d) * 0.5;
-            fx -= dx * push;
-            fy -= dy * push;
-          }
-          pa.vx += fx;
-          pa.vy += fy;
-          pb.vx -= fx;
-          pb.vy -= fy;
-        }
-      }
-      // Springs along edges: length leaves room for the edge label.
-      for (const e of visibleEdges) {
-        const pa = sim.current.get(e.source);
-        const pb = sim.current.get(e.target);
-        if (!pa || !pb || e.source === e.target) continue;
-        const dx = pb.x - pa.x;
-        const dy = pb.y - pa.y;
-        const d = Math.sqrt(dx * dx + dy * dy) || 1;
-        const rest = (radius.get(e.source) ?? 25) + (radius.get(e.target) ?? 25) + 60 + Math.min(130, (e.label?.length ?? 0) * 6);
-        const f = ((d - rest) / d) * 0.06 * a;
-        pa.vx += dx * f;
-        pa.vy += dy * f;
-        pb.vx -= dx * f;
-        pb.vy -= dy * f;
-      }
-      for (const p of sim.current.values()) {
-        p.vx -= p.x * 0.02 * a;
-        p.vy -= p.y * 0.03 * a;
-        if (p.fixed) {
-          p.vx = 0;
-          p.vy = 0;
-          continue;
-        }
-        p.vx *= 0.6;
-        p.vy *= 0.6;
-        p.x += Math.max(-30, Math.min(30, p.vx));
-        p.y += Math.max(-30, Math.min(30, p.vy));
-      }
-      alpha.current = a * 0.975;
-      setTick((t) => t + 1);
-      if (alpha.current > 0.02) frame.current = requestAnimationFrame(step);
-      else {
-        frame.current = null;
-        if (!fitted.current) {
-          fitted.current = true;
-          fit();
-        }
-      }
-    };
-    stepRef.current = step;
-    if (frame.current) cancelAnimationFrame(frame.current);
-    // Settle most of the way off-screen first, then animate the rest.
-    for (let i = 0; i < 120; i++) {
-      const before = alpha.current;
-      step();
-      if (frame.current) cancelAnimationFrame(frame.current);
-      if (before === alpha.current) break;
-    }
-    fitted.current = false;
+    const before = points.current;
+    points.current = new Map(shown.map((n, i) => [n.id, before.get(n.id) ?? startOf(n.id, i)]));
+    for (let warmth = 1; warmth > 0.02; warmth *= 0.975) step(points.current, links, radius, aspect(), warmth);
+    moved.current = false;
     fit();
-    frame.current = requestAnimationFrame(step);
     return () => {
-      if (frame.current) cancelAnimationFrame(frame.current);
-      frame.current = null;
+      if (animation.current) cancelAnimationFrame(animation.current);
+      animation.current = null;
     };
-    // fit is intentionally not a dependency: it changes with every width tick.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visibleNodes, visibleEdges, maxWeight]);
+  }, [shown, links, radius, aspect, fit]);
 
-  /** Wake the simulation (after a drag) so the other nodes make room. */
-  const reheat = () => {
-    alpha.current = Math.max(alpha.current, 0.3);
-    fitted.current = true; // do not re-fit the view under the user's hand
-    if (!frame.current && stepRef.current) frame.current = requestAnimationFrame(stepRef.current);
-  };
+  useEffect(() => {
+    const frame = frameRef.current;
+    if (!frame) return;
+    const resized = new ResizeObserver(() => {
+      if (!moved.current) fit();
+    });
+    resized.observe(frame);
+    // React listens to the wheel passively; without this Ctrl + wheel zooms the whole page.
+    const stop = (event: WheelEvent) => {
+      if (event.ctrlKey || event.metaKey) event.preventDefault();
+    };
+    frame.addEventListener("wheel", stop, { passive: false });
+    return () => {
+      resized.disconnect();
+      frame.removeEventListener("wheel", stop);
+    };
+  }, [fit]);
 
-  // ---- pointer interaction: drag node, pan background, click detection
-  const drag = useRef<{ kind: "node" | "pan"; id?: string; sx: number; sy: number; moved: boolean; vx: number; vy: number } | null>(null);
-  const toWorld = (clientX: number, clientY: number) => {
-    const rect = svgRef.current!.getBoundingClientRect();
-    return { x: (clientX - rect.left - view.x) / view.k, y: (clientY - rect.top - view.y) / view.k };
-  };
-  const onPointerDown = (event: ReactPointerEvent, id?: string) => {
+  /** After a point was dragged, the others make room for it. */
+  function makeRoom() {
+    heat.current = 0.3;
+    if (animation.current) return;
+    const tick = () => {
+      heat.current *= 0.975;
+      step(points.current, links, radius, aspect(), heat.current);
+      redraw((n) => n + 1);
+      animation.current = heat.current > 0.02 ? requestAnimationFrame(tick) : null;
+    };
+    animation.current = requestAnimationFrame(tick);
+  }
+
+  /* ---------------- Pointer: drag a point or the paper, click ---------------- */
+
+  const drag = useRef<{ id?: string; startX: number; startY: number; view: View; moved: boolean } | null>(null);
+  function onPointerDown(event: ReactPointerEvent, id?: string) {
     event.stopPropagation();
     (event.target as Element).setPointerCapture?.(event.pointerId);
-    drag.current = { kind: id ? "node" : "pan", id, sx: event.clientX, sy: event.clientY, moved: false, vx: view.x, vy: view.y };
-    if (id) {
-      const p = sim.current.get(id);
-      if (p) p.fixed = true;
-    }
-  };
-  const onPointerMove = (event: ReactPointerEvent) => {
+    drag.current = { id, startX: event.clientX, startY: event.clientY, view, moved: false };
+    const point = id && points.current.get(id);
+    if (point) point.fixed = true;
+  }
+  function onPointerMove(event: ReactPointerEvent) {
     const d = drag.current;
     if (!d) return;
-    if (Math.abs(event.clientX - d.sx) + Math.abs(event.clientY - d.sy) > 3) d.moved = true;
-    if (d.kind === "pan") {
-      setView((v) => ({ ...v, x: d.vx + event.clientX - d.sx, y: d.vy + event.clientY - d.sy }));
-    } else if (d.id) {
-      const p = sim.current.get(d.id);
-      if (!p) return;
-      const w = toWorld(event.clientX, event.clientY);
-      p.x = w.x;
-      p.y = w.y;
-      setTick((t) => t + 1);
-    }
-  };
-  const onPointerUp = () => {
+    const dx = event.clientX - d.startX;
+    const dy = event.clientY - d.startY;
+    if (Math.abs(dx) + Math.abs(dy) > 3) d.moved = moved.current = true;
+    const point = d.id && points.current.get(d.id);
+    if (point) {
+      const frame = frameRef.current!.getBoundingClientRect();
+      point.x = (event.clientX - frame.left - view.x) / view.k;
+      point.y = (event.clientY - frame.top - view.y) / view.k;
+      redraw((n) => n + 1);
+    } else setView({ ...d.view, x: d.view.x + dx, y: d.view.y + dy });
+  }
+  function onPointerUp() {
     const d = drag.current;
     drag.current = null;
     if (!d) return;
-    if (d.kind === "node" && d.id) {
-      const p = sim.current.get(d.id);
-      if (p) p.fixed = false;
-      if (!d.moved) {
-        const node = visibleNodes.find((n) => n.id === d.id);
-        if (node) onNodeClick?.(node);
-      } else reheat();
-    } else if (!d.moved) onBackgroundClick?.();
-  };
-  const onWheel = (event: React.WheelEvent) => {
-    // Plain wheel scrolls the page; Ctrl/⌘ + wheel (or pinch) zooms the graph.
-    if (!event.ctrlKey && !event.metaKey) return;
-    const rect = svgRef.current!.getBoundingClientRect();
-    const mx = event.clientX - rect.left;
-    const my = event.clientY - rect.top;
+    const point = d.id && points.current.get(d.id);
+    if (point) point.fixed = false;
+    if (d.moved) {
+      if (point) makeRoom();
+    } else if (d.id) {
+      const node = shown.find((n) => n.id === d.id);
+      if (node) onNodeClick?.(node);
+    } else onBackgroundClick?.();
+  }
+  const zoom = (factor: number, x = (frameRef.current?.clientWidth ?? 0) / 2, y = height / 2) => {
+    moved.current = true;
     setView((v) => {
-      const k = Math.min(4, Math.max(0.2, v.k * (event.deltaY < 0 ? 1.12 : 1 / 1.12)));
-      return { k, x: mx - ((mx - v.x) / v.k) * k, y: my - ((my - v.y) / v.k) * k };
+      const k = Math.min(5, Math.max(0.2, v.k * factor));
+      return { k, x: x - ((x - v.x) / v.k) * k, y: y - ((y - v.y) / v.k) * k };
     });
   };
-  // React's onWheel is passive; stop the browser's own page zoom on Ctrl + wheel.
-  useEffect(() => {
-    const el = svgRef.current;
-    if (!el) return;
-    const stop = (e: WheelEvent) => {
-      if (e.ctrlKey || e.metaKey) e.preventDefault();
-    };
-    el.addEventListener("wheel", stop, { passive: false });
-    return () => el.removeEventListener("wheel", stop);
-  }, []);
-  const zoomBy = (factor: number) =>
-    setView((v) => {
-      const k = Math.min(4, Math.max(0.2, v.k * factor));
-      return { k, x: width / 2 - ((width / 2 - v.x) / v.k) * k, y: height / 2 - ((height / 2 - v.y) / v.k) * k };
-    });
 
+  /* ---------------- Drawing ---------------- */
+
+  const place = (id: string) => {
+    const p = points.current.get(id);
+    return p && { x: p.x * view.k + view.x, y: p.y * view.k + view.y };
+  };
+  /** Points get smaller where the drawing is, so that they stay apart, but not larger. */
+  const sizeOf = (id: string) => radius.get(id)! * Math.max(0.5, Math.min(1, view.k * 1.15));
   const focus = hover ?? selectedNodeId ?? null;
-  const neighbours = useMemo(() => {
-    if (!focus) return null;
-    const set = new Set([focus]);
-    for (const e of visibleEdges) {
-      if (e.source === focus) set.add(e.target);
-      if (e.target === focus) set.add(e.source);
-    }
-    return set;
-  }, [focus, visibleEdges]);
+  const near = useMemo(
+    () =>
+      focus && links.some((e) => e.source === focus || e.target === focus)
+        ? new Set([focus, ...links.flatMap((e) => (e.source === focus ? [e.target] : e.target === focus ? [e.source] : []))])
+        : null,
+    [focus, links],
+  );
 
-  const kindCounts = useMemo(() => {
-    const m = new Map<string, number>();
-    for (const n of nodes) m.set(n.kind, (m.get(n.kind) ?? 0) + 1);
-    return m;
-  }, [nodes]);
-
-  // Parallel edges between the same pair are bent apart.
-  const pairIndex = useMemo(() => {
-    const groups = new Map<string, string[]>();
-    for (const e of visibleEdges) {
-      const k = [e.source, e.target].sort().join("|");
-      groups.set(k, [...(groups.get(k) ?? []), e.id]);
+  // Links between the same two points are bent apart.
+  const bends = useMemo(() => {
+    const pairs = new Map<string, string[]>();
+    for (const e of links) {
+      const pair = [e.source, e.target].sort().join("|");
+      pairs.set(pair, [...(pairs.get(pair) ?? []), e.id]);
     }
-    const out = new Map<string, { i: number; n: number }>();
-    for (const ids of groups.values()) ids.forEach((id, i) => out.set(id, { i, n: ids.length }));
-    return out;
-  }, [visibleEdges]);
+    return new Map([...pairs.values()].flatMap((ids) => ids.map((id, i) => [id, (i - (ids.length - 1) / 2) * 34] as const)));
+  }, [links]);
+
+  const curves = links.flatMap((edge) => {
+    const a = place(edge.source);
+    const b = place(edge.target);
+    if (!a || !b) return [];
+    const length = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+    const bend = (bends.get(edge.id) ?? 0) * (edge.source < edge.target ? 1 : -1);
+    const middle = { x: (a.x + b.x) / 2 - ((b.y - a.y) / length) * bend, y: (a.y + b.y) / 2 + ((b.x - a.x) / length) * bend };
+    // From rim to rim, aimed at the middle of the curve.
+    const rim = (p: { x: number; y: number }, gap: number) => {
+      const angle = Math.atan2(middle.y - p.y, middle.x - p.x);
+      return { x: p.x + Math.cos(angle) * gap, y: p.y + Math.sin(angle) * gap };
+    };
+    const from = rim(a, sizeOf(edge.source));
+    const to = rim(b, sizeOf(edge.target) + 2);
+    return [
+      {
+        edge,
+        path: `M${from.x} ${from.y} Q${middle.x} ${middle.y} ${to.x} ${to.y}`,
+        x: (from.x + 2 * middle.x + to.x) / 4,
+        y: (from.y + 2 * middle.y + to.y) / 4,
+      },
+    ];
+  });
+
+  // Names go where they cover nothing and are not cut off, the important ones first; the rest appear when pointed at.
+  const width = frameRef.current?.clientWidth ?? 0;
+  const circles: Box[] = shown.flatMap((n) => {
+    const p = place(n.id);
+    const r = sizeOf(n.id);
+    return p ? [{ left: p.x - r, right: p.x + r, top: p.y - r, bottom: p.y + r }] : [];
+  });
+  const written: Box[] = [];
+  /** `over`: what the name may cover if it must: points, or anything. */
+  function write(id: string, lines: string[], spots: Array<{ x: number; y: number }>, bold: boolean, over?: "points" | "all"): Label[] {
+    const half = Math.max(...lines.map((line) => line.length)) * 3.4;
+    const boxes = spots.map(({ x, y }) => ({ left: x - half, right: x + half, top: y, bottom: y + lines.length * LINE }));
+    const inside = (box: Box) => box.left >= 0 && box.right <= width && box.top >= 0 && box.bottom <= height;
+    const covers = boxes.map((box) => {
+      const [points, names] = [circles, written].map((others) => others.filter((other) => meets(other, box)).length);
+      return inside(box) ? points + 100 * names : 1000;
+    });
+    const least = Math.min(...covers);
+    if (least >= (over === "all" ? Infinity : over === "points" ? 100 : 1)) return [];
+    const i = covers.indexOf(least);
+    written.push(boxes[i]);
+    return [{ id, ...spots[i], lines, bold }];
+  }
+  const nodeLabels = [...shown]
+    .sort((a, b) => Number(near?.has(b.id) ?? b.id === focus) - Number(near?.has(a.id) ?? a.id === focus) || (b.weight ?? 1) - (a.weight ?? 1))
+    .flatMap((n, rank) => {
+      const p = place(n.id);
+      if (!p) return [];
+      const [name, version] = n.label.split("\n");
+      const lines = version ? [...wrap(name, 2), version] : wrap(name, 3);
+      const r = sizeOf(n.id);
+      const wide = Math.max(...lines.map((line) => line.length)) * 3.4 + r + 6;
+      const level = p.y - (lines.length * LINE) / 2;
+      return write(
+        n.id,
+        lines,
+        [{ x: p.x, y: p.y + r + 3 }, { x: p.x, y: p.y - r - 5 - lines.length * LINE }, { x: p.x + wide, y: level }, { x: p.x - wide, y: level }],
+        Boolean(version),
+        n.id === focus ? "all" : rank < 3 ? "points" : undefined,
+      );
+    });
+  const edgeLabels = curves.flatMap(({ edge, x, y }) => {
+    const pointed = edge.id === selectedEdgeId || edge.source === focus || edge.target === focus;
+    if (!edge.label || (!pointed && (near || (edge.tone ?? "muted") === "muted"))) return [];
+    return write(edge.id, wrap(edge.label, 2), [{ x, y: y - LINE / 2 }], false, edge.id === selectedEdgeId ? "all" : undefined).map((label) => ({ ...label, tone: edge.tone }));
+  });
+  const text = ({ id, x, y, lines, bold }: Label, fill: string, dim: boolean) => (
+    <text
+      key={id}
+      textAnchor="middle"
+      fontSize={12.5}
+      fill={fill}
+      opacity={dim ? 0.3 : 1}
+      paintOrder="stroke"
+      stroke="var(--bg)"
+      strokeWidth={4}
+      strokeLinejoin="round"
+      className="pointer-events-none"
+    >
+      {lines.map((line, i) => (
+        <tspan key={i} x={x} y={y + i * LINE + 11.5} fontWeight={bold && i === lines.length - 1 ? 700 : 500}>
+          {line}
+        </tspan>
+      ))}
+    </text>
+  );
+
+  const present = Object.entries(kinds).flatMap(([kind, look]) => {
+    const count = nodes.filter((n) => n.kind === kind).length;
+    return count ? [{ kind, look, count }] : [];
+  });
 
   return (
-    <div className="relative overflow-hidden rounded-xl border border-(--line) bg-(--bg-elev)">
-      {/* Legend chips, Neo4j style */}
-      <div className="pointer-events-none absolute left-3 top-3 z-10 flex flex-wrap gap-1.5">
-        {Object.entries(kinds)
-          .filter(([k]) => kindCounts.has(k))
-          .map(([k, kind]) => {
-            const hidden = hiddenKinds.has(k);
-            return (
-              <button
-                key={k}
-                type="button"
-                onClick={() =>
-                  setHiddenKinds((s) => {
-                    const next = new Set(s);
-                    if (next.has(k)) next.delete(k);
-                    else next.add(k);
-                    return next;
-                  })
-                }
-                title={hidden ? "Hiện loại nút này" : "Ẩn loại nút này"}
-                className="pointer-events-auto rounded-full px-2.5 py-1 text-xs font-medium shadow-sm transition"
-                style={{
-                  background: hidden ? "transparent" : kind.color,
-                  color: hidden ? "var(--muted)" : kind.text ?? "#fff",
-                  border: `1.5px solid ${kind.color}`,
-                }}
-              >
-                {kind.label} ({kindCounts.get(k)})
-              </button>
-            );
-          })}
-      </div>
-      <div className="absolute right-3 top-3 z-10 flex flex-col overflow-hidden rounded-lg border border-(--line) bg-(--surface-elevated) shadow-sm">
-        <button type="button" onClick={() => zoomBy(1.25)} className="p-1.5 text-(--muted) hover:bg-(--hover-bg)" title="Phóng to">
-          <Plus size={15} />
-        </button>
-        <button type="button" onClick={() => zoomBy(0.8)} className="p-1.5 text-(--muted) hover:bg-(--hover-bg)" title="Thu nhỏ">
-          <Minus size={15} />
-        </button>
-        <button type="button" onClick={fit} className="p-1.5 text-(--muted) hover:bg-(--hover-bg)" title="Vừa khung">
-          <Maximize2 size={14} />
-        </button>
-      </div>
-
-      {visibleNodes.length === 0 ? (
-        <div className="flex items-center justify-center text-sm text-(--muted)" style={{ height }}>
-          {emptyText}
+    <div>
+      {present.length > 1 ? (
+        <div className="mb-3 flex flex-wrap gap-1.5">
+          {present.map(({ kind, look, count }) => (
+            <button
+              key={kind}
+              type="button"
+              aria-pressed={!hiddenKinds.has(kind)}
+              onClick={() =>
+                setHiddenKinds((before) => {
+                  const next = new Set(before);
+                  if (!next.delete(kind)) next.add(kind);
+                  return next;
+                })
+              }
+              title={hiddenKinds.has(kind) ? "Hiện lại" : "Ẩn khỏi đồ thị"}
+              className={`legend-item ${hiddenKinds.has(kind) ? "line-through opacity-55" : ""}`}
+            >
+              <span aria-hidden className={look.shape === "file" ? "h-3.5 w-2.5 rounded-xs" : "h-3 w-3 rounded-full"} style={{ background: look.color }} />
+              {look.label} <span className="tabular-nums text-(--text-tertiary)">{count}</span>
+            </button>
+          ))}
         </div>
       ) : null}
-      <svg
-        ref={svgRef}
-        width="100%"
-        height={height}
-        className={`block touch-none select-none ${visibleNodes.length === 0 ? "hidden" : ""} ${drag.current?.kind === "pan" ? "cursor-grabbing" : "cursor-grab"}`}
-        onPointerDown={(e) => onPointerDown(e)}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
-        onPointerLeave={() => setHover(null)}
-        onWheel={onWheel}
-        role="img"
-        aria-label="Đồ thị quan hệ"
-      >
-        <defs>
-          {(Object.keys(EDGE_COLORS) as EdgeTone[]).map((tone) => (
-            <marker
-              key={tone}
-              id={`fg-arrow-${tone}`}
-              viewBox="0 0 10 10"
-              refX="9"
-              refY="5"
-              markerWidth="7"
-              markerHeight="7"
-              orient="auto-start-reverse"
+
+      <div ref={frameRef} className="relative overflow-hidden border border-(--border) bg-(--bg)" style={{ height }}>
+        {shown.length === 0 ? (
+          <p className="flex h-full items-center justify-center px-6 text-center text-(--text-secondary)">{emptyText}</p>
+        ) : (
+          <>
+            <svg
+              width="100%"
+              height={height}
+              className="block cursor-grab touch-pan-y select-none active:cursor-grabbing"
+              onPointerDown={(e) => onPointerDown(e)}
+              onPointerMove={onPointerMove}
+              onPointerUp={onPointerUp}
+              // A finger that moves up or down scrolls the page instead.
+              onPointerCancel={() => {
+                const point = drag.current?.id && points.current.get(drag.current.id);
+                if (point) point.fixed = false;
+                drag.current = null;
+              }}
+              onPointerLeave={() => setHover(null)}
+              onWheel={(e) => {
+                // The wheel alone scrolls the page.
+                if (!e.ctrlKey && !e.metaKey) return;
+                const frame = frameRef.current!.getBoundingClientRect();
+                zoom(e.deltaY < 0 ? 1.12 : 1 / 1.12, e.clientX - frame.left, e.clientY - frame.top);
+              }}
+              role="img"
+              aria-label="Đồ thị quan hệ"
             >
-              <path d="M0 0L10 5L0 10z" fill={EDGE_COLORS[tone]} />
-            </marker>
-          ))}
-        </defs>
-        <g transform={`translate(${view.x} ${view.y}) scale(${view.k})`}>
-          {visibleEdges.map((e) => {
-            const a = sim.current.get(e.source);
-            const b = sim.current.get(e.target);
-            if (!a || !b) return null;
-            const ra = radiusOf(visibleNodes.find((n) => n.id === e.source)!, maxWeight);
-            const rb = radiusOf(visibleNodes.find((n) => n.id === e.target)!, maxWeight);
-            const dx = b.x - a.x;
-            const dy = b.y - a.y;
-            const d = Math.sqrt(dx * dx + dy * dy) || 1;
-            const ux = dx / d;
-            const uy = dy / d;
-            // Bend parallel edges symmetrically.
-            const { i, n } = pairIndex.get(e.id) ?? { i: 0, n: 1 };
-            const sign = e.source < e.target ? 1 : -1;
-            const bend = (i - (n - 1) / 2) * 34 * sign;
-            const mx = (a.x + b.x) / 2 - uy * bend;
-            const my = (a.y + b.y) / 2 + ux * bend;
-            // Start/end on the circle borders, aimed at the control point.
-            const sa = Math.atan2(my - a.y, mx - a.x);
-            const ea = Math.atan2(my - b.y, mx - b.x);
-            const x1 = a.x + Math.cos(sa) * ra;
-            const y1 = a.y + Math.sin(sa) * ra;
-            const x2 = b.x + Math.cos(ea) * (rb + 2);
-            const y2 = b.y + Math.sin(ea) * (rb + 2);
-            const tone = e.tone ?? "default";
-            const dim = neighbours && !(neighbours.has(e.source) && neighbours.has(e.target));
-            const active = selectedEdgeId === e.id;
-            // Label at the curve's midpoint, never upside down.
-            const lx = 0.25 * x1 + 0.5 * mx + 0.25 * x2;
-            const ly = 0.25 * y1 + 0.5 * my + 0.25 * y2;
-            let angle = (Math.atan2(y2 - y1, x2 - x1) * 180) / Math.PI;
-            if (angle > 90) angle -= 180;
-            if (angle < -90) angle += 180;
-            const path = `M${x1} ${y1} Q${mx} ${my} ${x2} ${y2}`;
-            return (
-              <g
-                key={e.id}
-                opacity={dim ? 0.15 : 1}
-                className="cursor-pointer"
-                onPointerDown={(ev) => ev.stopPropagation()}
-                onPointerUp={(ev) => {
-                  ev.stopPropagation();
-                  if (!drag.current) onEdgeClick?.(e);
+              {arrows ? (
+                <defs>
+                  {(Object.keys(TONES) as EdgeTone[]).map((tone) => (
+                    <marker key={tone} id={`arrow-${tone}`} viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto">
+                      <path d="M0 1L10 5L0 9z" fill={TONES[tone]} />
+                    </marker>
+                  ))}
+                </defs>
+              ) : null}
+              {curves.map(({ edge, path }) => {
+                const tone = edge.tone ?? "default";
+                const pointed = edge.id === selectedEdgeId || (near && (edge.source === focus || edge.target === focus));
+                return (
+                  <g
+                    key={edge.id}
+                    opacity={near && !pointed ? 0.15 : 1}
+                    className={onEdgeClick ? "cursor-pointer" : ""}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onPointerUp={(e) => {
+                      if (drag.current) return;
+                      e.stopPropagation();
+                      onEdgeClick?.(edge);
+                    }}
+                  >
+                    {edge.title ? <title>{edge.title}</title> : null}
+                    <path d={path} fill="none" stroke="transparent" strokeWidth={14} />
+                    <path
+                      d={path}
+                      fill="none"
+                      stroke={TONES[tone]}
+                      strokeWidth={(pointed ? 2.2 : 1.3) * (edge.weight ?? 1)}
+                      strokeDasharray={edge.dashed ? "6 4" : undefined}
+                      markerEnd={arrows ? `url(#arrow-${tone})` : undefined}
+                    />
+                  </g>
+                );
+              })}
+              {shown.map((node) => {
+                const p = place(node.id);
+                if (!p) return null;
+                const r = sizeOf(node.id);
+                const { color, shape } = kinds[node.kind] ?? { color: "var(--file-0)" };
+                const [w, h] = [r * 1.4, r * 2];
+                return (
+                  <g
+                    key={node.id}
+                    transform={`translate(${p.x} ${p.y})`}
+                    opacity={near && !near.has(node.id) ? 0.25 : 1}
+                    className="cursor-pointer"
+                    onPointerDown={(e) => onPointerDown(e, node.id)}
+                    onPointerEnter={() => setHover(node.id)}
+                    onPointerLeave={() => setHover(null)}
+                  >
+                    <title>{node.title ?? node.label}</title>
+                    {selectedNodeId === node.id || node.alert ? (
+                      <circle
+                        r={r + 5}
+                        fill="var(--bg)"
+                        stroke={selectedNodeId === node.id ? "var(--accent)" : "var(--danger)"}
+                        strokeWidth={selectedNodeId === node.id ? 3.5 : 2}
+                      />
+                    ) : null}
+                    {shape === "file" ? (
+                      <>
+                        <rect x={-w / 2} y={-h / 2} width={w} height={h} rx={1.5} fill={color} />
+                        <rect x={-w / 2 + w * 0.18} y={-h / 2 + h * 0.14} width={w * 0.64} height={h * 0.3} fill="#fff" />
+                        <circle cy={h * 0.27} r={w * 0.15} fill="rgb(0 0 0 / 0.5)" stroke="#d5d9df" strokeWidth={1.2} />
+                      </>
+                    ) : (
+                      <circle r={r} fill={color} />
+                    )}
+                  </g>
+                );
+              })}
+              {edgeLabels.map((label) =>
+                text(label, label.tone && label.tone !== "default" && label.tone !== "muted" ? TONES[label.tone] : "var(--text-secondary)", false),
+              )}
+              {nodeLabels.map((label) => text(label, "var(--text)", Boolean(near && !near.has(label.id))))}
+            </svg>
+            <div className="absolute right-3 top-3 flex flex-col overflow-hidden rounded-lg border border-(--field-line) bg-(--surface-elevated)">
+              <button type="button" onClick={() => zoom(1.25)} className="p-2 hover:bg-(--hover-bg)" title="Phóng to">
+                <Plus size={17} />
+              </button>
+              <button type="button" onClick={() => zoom(0.8)} className="border-y border-(--border) p-2 hover:bg-(--hover-bg)" title="Thu nhỏ">
+                <Minus size={17} />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  moved.current = false;
+                  fit();
                 }}
+                className="p-2 hover:bg-(--hover-bg)"
+                title="Xem toàn bộ"
               >
-                {e.title ? <title>{e.title}</title> : null}
-                <path d={path} fill="none" stroke="transparent" strokeWidth={14} />
-                <path
-                  d={path}
-                  fill="none"
-                  stroke={EDGE_COLORS[tone]}
-                  strokeWidth={(active ? 2.5 : 1.4) * (e.weight ?? 1)}
-                  strokeDasharray={e.dashed ? "6 4" : undefined}
-                  markerEnd={`url(#fg-arrow-${tone})`}
-                />
-                {e.label ? (
-                  <text
-                    x={lx}
-                    y={ly}
-                    transform={`rotate(${angle} ${lx} ${ly})`}
-                    dy={-3}
-                    textAnchor="middle"
-                    fontSize={9}
-                    fontWeight={active ? 700 : 500}
-                    fill={tone === "default" || tone === "muted" ? "var(--text-secondary)" : EDGE_COLORS[tone]}
-                    paintOrder="stroke"
-                    stroke="var(--bg-elev)"
-                    strokeWidth={3}
-                  >
-                    {e.label.length > 26 ? `${e.label.slice(0, 25)}…` : e.label}
-                  </text>
-                ) : null}
-              </g>
-            );
-          })}
-          {visibleNodes.map((node) => {
-            const p = sim.current.get(node.id);
-            if (!p) return null;
-            const r = radiusOf(node, maxWeight);
-            const kind = kinds[node.kind] ?? { label: node.kind, color: NEO_COLORS.steel };
-            const dim = neighbours && !neighbours.has(node.id);
-            const active = selectedNodeId === node.id;
-            const lines = captionLines(node.label, r);
-            return (
-              <g
-                key={node.id}
-                transform={`translate(${p.x} ${p.y})`}
-                opacity={dim ? 0.25 : 1}
-                className="cursor-pointer"
-                onPointerDown={(ev) => onPointerDown(ev, node.id)}
-                onPointerEnter={() => setHover(node.id)}
-                onPointerLeave={() => setHover(null)}
-              >
-                <title>{node.title ?? node.label}</title>
-                {active || node.alert ? (
-                  <circle r={r + 5} fill="none" stroke={active ? "var(--accent)" : EDGE_COLORS.danger} strokeWidth={active ? 4 : 2.5} opacity={active ? 0.55 : 0.9} />
-                ) : null}
-                <circle r={r} fill={kind.color} stroke={`color-mix(in srgb, ${kind.color} 70%, black)`} strokeWidth={2} />
-                {lines.map((line, i) => (
-                  <text
-                    key={i}
-                    y={(i - (lines.length - 1) / 2) * 11 + 3.5}
-                    textAnchor="middle"
-                    fontSize={10}
-                    fontWeight={500}
-                    fill={kind.text ?? "#ffffff"}
-                  >
-                    {line}
-                  </text>
-                ))}
-              </g>
-            );
-          })}
-        </g>
-      </svg>
-      <p className="pointer-events-none absolute bottom-2 left-3 text-[11px] text-(--muted)">
-        Kéo nút để di chuyển · Ctrl + cuộn để phóng to · kéo nền để di chuyển khung nhìn
-      </p>
+                <Maximize2 size={16} />
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+      {shown.length ? (
+        <p className="mt-1.5 text-xs text-(--text-tertiary)">
+          Chỉ vào một điểm để xem các liên kết của nó. Kéo để di chuyển<span className="hidden md:inline">, giữ Ctrl và cuộn để phóng to</span>.
+        </p>
+      ) : null}
     </div>
   );
 }

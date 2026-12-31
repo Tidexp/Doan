@@ -158,10 +158,10 @@ export async function communitiesView(allowed: string[], depth = 0): Promise<Gra
           id: `cc|${k}`,
           source: a,
           target: b,
-          label: v.semantic ? `${v.semantic} QUAN HỆ` : `${v.n} LIÊN KẾT`,
+          label: v.semantic ? `${v.semantic} quan hệ` : `${v.n} liên kết`,
           tone: "default" as const,
           weight: 0.6 + (1.6 * v.n) / maxN,
-          title: `${v.semantic} quan hệ ngữ nghĩa, ${v.n} liên kết giữa hai cộng đồng`,
+          title: `${v.semantic} quan hệ ngữ nghĩa, ${v.n} liên kết giữa hai chủ đề`,
         };
       }),
     info: {
@@ -212,13 +212,13 @@ export async function entitiesView(allowed: string[], options: { community?: str
       label: c.label,
       kind: c.community ?? "none",
       weight: c.mentions,
-      title: `${c.label} (${c.type ?? "?"}) · ${c.mentions} lần nhắc trong ${c.docs} tài liệu${c.description ? `\n${c.description}` : ""}${c.community ? `\nCộng đồng: ${titles[c.community]}` : ""}`,
+      title: `${c.label} (${c.type ?? "?"}) · ${c.mentions} lần nhắc trong ${c.docs} tài liệu${c.description ? `\n${c.description}` : ""}${c.community ? `\nChủ đề: ${titles[c.community]}` : ""}`,
     })),
     edges: relations.map((r) => ({
       id: `rel|${r.a}|${r.b}`,
       source: r.a,
       target: r.b,
-      label: r.predicate.toUpperCase(),
+      label: r.predicate,
       weight: 0.7 + Math.min(1.5, (Number(r.strength) / 10) * Math.log2(1 + Number(r.n))),
       title: `${r.predicate} · ${r.n} lần · độ mạnh TB ${Number(r.strength).toFixed(1)}`,
     })),
@@ -272,7 +272,7 @@ export async function documentsView(allowed: string[]): Promise<GraphView> {
       id: `share|${k}`,
       source: a,
       target: b,
-      label: top[0]?.toUpperCase(),
+      label: top[0],
       tone: "default" as const,
       weight: 0.6 + (1.8 * v.w) / maxW,
       title: `Cùng nhắc: ${top.join(", ")}${v.concepts.length > 3 ? ` (+${v.concepts.length - 3})` : ""} · trọng số ${v.w.toFixed(1)}`,
@@ -291,11 +291,11 @@ export async function documentsView(allowed: string[]): Promise<GraphView> {
   }
   for (const [k, v] of conflictPairs) {
     const [a, b] = k.split("|");
-    edges.push({ id: `conflict|${k}`, source: a, target: b, label: `MÂU THUẪN (${v.n})`, tone: v.open ? "danger" : "muted", title: `${v.n} mâu thuẫn, ví dụ: ${v.sample}` });
+    edges.push({ id: `conflict|${k}`, source: a, target: b, label: v.n > 1 ? `${v.n} mâu thuẫn` : "mâu thuẫn", tone: v.open ? "danger" : "muted", title: `${v.n} mâu thuẫn, ví dụ: ${v.sample}` });
   }
   for (const d of duplicates) {
     if (!allowedSet.has(d.leftSourceId) || !allowedSet.has(d.rightSourceId)) continue;
-    edges.push({ id: `dup|${d.key}`, source: d.leftSourceId, target: d.rightSourceId, label: `TRÙNG ${(d.similarity * 100).toFixed(0)}%`, tone: d.status === "open" ? "warning" : "muted", dashed: true });
+    edges.push({ id: `dup|${d.key}`, source: d.leftSourceId, target: d.rightSourceId, label: `giống ${(d.similarity * 100).toFixed(0)}%`, tone: d.status === "open" ? "warning" : "muted", dashed: true });
   }
   const linked = new Set(edges.flatMap((e) => [e.source, e.target]));
   const degree = new Map<string, number>();
@@ -327,7 +327,7 @@ export async function documentView(sourceId: string): Promise<GraphView> {
     sectionOf.set(c.id, id);
     if (!nodes.has(id)) {
       nodes.set(id, { id, label: heading, kind: "section", weight: 3, title: path.join(" › ") || heading, sourceId: doc.id, chunkId: c.id });
-      edges.push({ id: `has|${id}`, source: doc.id, target: id, label: "GỒM", tone: "muted" });
+      edges.push({ id: `has|${id}`, source: doc.id, target: id, label: "gồm", tone: "muted" });
     }
   }
   const mentions = await cypher<{ chunkId: string; key: string; label: string; type: string; stop: boolean }>(
@@ -360,7 +360,7 @@ export async function documentView(sourceId: string): Promise<GraphView> {
     const a = `ent|${r.a}`;
     const b = `ent|${r.b}`;
     if (!nodes.has(a) || !nodes.has(b)) continue;
-    edges.push({ id: `rel|${r.a}|${r.b}|${r.predicate}`, source: a, target: b, label: r.predicate.toUpperCase(), title: r.description ?? r.predicate });
+    edges.push({ id: `rel|${r.a}|${r.b}|${r.predicate}`, source: a, target: b, label: r.predicate, title: r.description ?? r.predicate });
   }
   const facts = await cypher<{ chunkId: string; subject: string; attribute: string; value: string }>(
     `MATCH (f:Fact {sourceId: $sourceId}) RETURN f.chunkId AS chunkId, f.subject AS subject, f.attribute AS attribute, f.value AS value LIMIT 40`,
@@ -371,7 +371,7 @@ export async function documentView(sourceId: string): Promise<GraphView> {
     if (!sec) return;
     const id = `fact|${i}`;
     nodes.set(id, { id, label: f.value, kind: "fact", weight: 1, title: `${f.subject} · ${f.attribute}: ${f.value}`, sourceId: doc.id, chunkId: f.chunkId });
-    edges.push({ id: `rule|${id}`, source: sec, target: id, label: `${f.attribute}`.toUpperCase(), tone: "default", title: `${f.subject} · ${f.attribute}` });
+    edges.push({ id: `rule|${id}`, source: sec, target: id, label: f.attribute, tone: "default", title: `${f.subject} · ${f.attribute}` });
   });
   // Contradictions stated inside the document itself.
   const internal = (await listConflicts([sourceId], 50)).filter((c) => c.leftSourceId === sourceId && c.rightSourceId === sourceId);
@@ -380,7 +380,7 @@ export async function documentView(sourceId: string): Promise<GraphView> {
     if (!sec) return;
     const id = `inconf|${i}`;
     nodes.set(id, { id, label: `${c.leftText} ⟷ ${c.rightText}`, kind: "conflict", weight: 2, alert: true, title: c.reason ?? "", sourceId: doc.id, chunkId: c.leftChunkId ?? undefined });
-    edges.push({ id: `inc|${id}`, source: sec, target: id, label: "MÂU THUẪN", tone: "danger" });
+    edges.push({ id: `inc|${id}`, source: sec, target: id, label: "mâu thuẫn", tone: "danger" });
   });
   return { nodes: [...nodes.values()], edges };
 }

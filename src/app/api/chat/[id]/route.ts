@@ -30,12 +30,12 @@ export async function GET(
 ) {
   const session = await auth();
   if (!session?.user?.id) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return NextResponse.json({ error: "Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại." }, { status: 401 });
   }
   const { id } = await context.params;
   if (!(await getOwnedConversationId(id, session.user.id))) {
     return NextResponse.json(
-      { error: "Conversation not found" },
+      { error: "Không tìm thấy cuộc trò chuyện này." },
       { status: 404 },
     );
   }
@@ -53,19 +53,19 @@ export async function PATCH(
 ) {
   const session = await auth();
   if (!session?.user?.id) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return NextResponse.json({ error: "Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại." }, { status: 401 });
   }
   const { id } = await context.params;
   if (!(await getOwnedConversationId(id, session.user.id))) {
     return NextResponse.json(
-      { error: "Conversation not found" },
+      { error: "Không tìm thấy cuộc trò chuyện này." },
       { status: 404 },
     );
   }
   const parsed = conversationUpdateSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
     return NextResponse.json(
-      { error: "Invalid conversation update" },
+      { error: "Tên mới không hợp lệ." },
       { status: 400 },
     );
   }
@@ -85,12 +85,12 @@ export async function DELETE(
 ) {
   const session = await auth();
   if (!session?.user?.id) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return NextResponse.json({ error: "Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại." }, { status: 401 });
   }
   const { id } = await context.params;
   if (!(await getOwnedConversationId(id, session.user.id))) {
     return NextResponse.json(
-      { error: "Conversation not found" },
+      { error: "Không tìm thấy cuộc trò chuyện này." },
       { status: 404 },
     );
   }

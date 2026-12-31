@@ -8,7 +8,7 @@ import { getDocumentQueue } from "@/lib/queue/queues";
 /** Latest GraphRAG build (any signed-in user: shows when the communities were made). */
 export async function GET() {
   const session = await auth();
-  if (!session?.user?.id) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  if (!session?.user?.id) return NextResponse.json({ error: "Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại." }, { status: 401 });
   const [build] = await db
     .select({ status: graphBuilds.status, startedAt: graphBuilds.startedAt, finishedAt: graphBuilds.finishedAt, stats: graphBuilds.stats, error: graphBuilds.error })
     .from(graphBuilds)
@@ -24,7 +24,7 @@ export async function GET() {
 /** Admins: queue a rebuild of communities and reports for the worker. */
 export async function POST() {
   const session = await auth();
-  if (session?.user?.role !== "admin") return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (session?.user?.role !== "admin") return NextResponse.json({ error: "Bạn không có quyền làm việc này." }, { status: 403 });
   const [last] = await db.select({ status: graphBuilds.status, startedAt: graphBuilds.startedAt }).from(graphBuilds).orderBy(desc(graphBuilds.startedAt)).limit(1);
   if (last?.status === "running" && Date.now() - new Date(last.startedAt).getTime() < 3_600_000) {
     return NextResponse.json({ error: "Đang có một lần xây dựng chạy." }, { status: 409 });

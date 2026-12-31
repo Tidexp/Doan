@@ -20,16 +20,16 @@ export async function GET(
 ) {
   const session = await auth();
   if (!session?.user?.id) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return NextResponse.json({ error: "Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại." }, { status: 401 });
   }
   const { id } = await context.params;
   const allowed = await canAccessSource(session.user, id);
   if (!allowed) {
-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    return NextResponse.json({ error: "Bạn không có quyền xem văn bản này." }, { status: 403 });
   }
 
   const [source] = await db.select().from(sources).where(eq(sources.id, id)).limit(1);
-  if (!source) return NextResponse.json({ error: "Not found" }, { status: 404 });
+  if (!source) return NextResponse.json({ error: "Không tìm thấy văn bản này. Có thể văn bản đã bị xóa." }, { status: 404 });
 
   const chunks = await db
     .select({
@@ -93,7 +93,7 @@ export async function DELETE(
 ) {
   const session = await auth();
   if (!session?.user?.id) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return NextResponse.json({ error: "Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại." }, { status: 401 });
   }
 
   const { id } = await context.params;
@@ -102,7 +102,7 @@ export async function DELETE(
   const allowed = await canModifySource(session.user, id);
   if (!allowed) {
     return NextResponse.json(
-      { error: "Forbidden: Only admins and document uploaders can delete documents" },
+      { error: "Chỉ quản trị viên và người tải lên mới xóa được văn bản." },
       { status: 403 }
     );
   }
@@ -110,7 +110,7 @@ export async function DELETE(
   // Get source before deleting
   const [source] = await db.select().from(sources).where(eq(sources.id, id)).limit(1);
   if (!source) {
-    return NextResponse.json({ error: "Not found" }, { status: 404 });
+    return NextResponse.json({ error: "Không tìm thấy văn bản này. Có thể văn bản đã bị xóa." }, { status: 404 });
   }
 
   try {
@@ -140,7 +140,7 @@ export async function DELETE(
   } catch (error) {
     console.error("Delete error:", error);
     return NextResponse.json(
-      { error: "Failed to delete document" },
+      { error: "Không xóa được văn bản. Hãy thử lại." },
       { status: 500 }
     );
   }

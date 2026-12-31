@@ -10,7 +10,7 @@ import { enqueueDocumentJob } from "@/lib/queue/queues";
 export async function POST(request: Request) {
   const session = await auth();
   if (!session?.user?.id || session.user.role !== "admin") {
-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    return NextResponse.json({ error: "Bạn không có quyền làm việc này." }, { status: 403 });
   }
   const body = (await request.json().catch(() => ({}))) as { scope?: string };
   const busy = notInArray(sources.status, ["queued", "processing"]);

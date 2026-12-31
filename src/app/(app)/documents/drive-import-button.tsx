@@ -281,14 +281,14 @@ export function DriveImportButton({
       type="button"
       disabled={disabled || busy}
       onClick={openPicker}
-      className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)] px-4 text-sm font-semibold text-[var(--text)] shadow-sm transition hover:bg-[var(--surface)] hover:shadow-md focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[var(--accent-light)] disabled:cursor-not-allowed disabled:opacity-55"
+      className="btn-ghost"
     >
       {busy ? (
         <LoaderCircle className="animate-spin" size={17} />
       ) : (
         <CloudDownload size={18} />
       )}
-      {busy ? "Đang nhập từ Drive..." : "Chọn tệp từ Google Drive"}
+      {busy ? "Đang nhập từ Drive…" : "Chọn từ Google Drive"}
     </button>
   );
 }

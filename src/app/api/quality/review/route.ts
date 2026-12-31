@@ -14,7 +14,7 @@ const body = z.object({
 
 export async function POST(request: Request) {
   const access = await qualityAccess();
-  if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (!access) return NextResponse.json({ error: "Bạn không có quyền làm việc này." }, { status: 403 });
 
   const parsed = body.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "Yêu cầu không hợp lệ." }, { status: 400 });
@@ -30,7 +30,7 @@ export async function POST(request: Request) {
           (d) => duplicateKey(d.leftSourceId, d.rightSourceId) === input.key,
         );
   if (!item) return NextResponse.json({ error: "Không tìm thấy mục cần xử lý." }, { status: 404 });
-  if (!access.canSee(item)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (!access.canSee(item)) return NextResponse.json({ error: "Bạn không có quyền làm việc này." }, { status: 403 });
 
   if (input.action === "reopen") {
     await clearReview(input.key);

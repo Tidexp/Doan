@@ -7,7 +7,7 @@ const ALL: ReviewStatus[] = ["open", "resolved", "dismissed"];
 /** Conflicts, duplicate pairs and the document graph between them. ?status=open|resolved|dismissed|all */
 export async function GET(request: Request) {
   const access = await qualityAccess();
-  if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (!access) return NextResponse.json({ error: "Bạn không có quyền làm việc này." }, { status: 403 });
 
   // Counts per status are always for everything visible; the lists follow the filter.
   const [conflicts, duplicates] = await Promise.all([
