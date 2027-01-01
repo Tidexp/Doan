@@ -4,9 +4,9 @@ Ngoài chế độ mặc định dùng Gemini API, hệ thống có thể chạy
 
 | Thành phần | Chế độ cloud (mặc định) | Chế độ nội bộ |
 |---|---|---|
-| Sinh câu trả lời | Gemini 2.0 Flash | Ollama · `qwen2.5:3b` (hoặc `qwen2.5:7b` nếu đủ RAM) |
-| Trích xuất thực thể, viết lại câu hỏi, rerank, kiểm tra mâu thuẫn | Gemini 2.0 Flash-Lite | Ollama · `qwen2.5:3b` |
-| Embedding | `text-embedding-004` | Ollama · `bge-m3` (đa ngôn ngữ, có tiếng Việt) |
+| Sinh câu trả lời | Gemini 3.5 Flash-Lite | Ollama · `qwen2.5:3b` (hoặc `qwen2.5:7b` nếu đủ RAM) |
+| Trích xuất thực thể, viết lại câu hỏi, rerank, kiểm tra mâu thuẫn | Gemini 3.5 Flash-Lite | Ollama · `qwen2.5:3b` |
+| Embedding | `gemini-embedding-2` | Ollama · `bge-m3` (đa ngôn ngữ, có tiếng Việt) |
 | OCR PDF scan | Gemini | Tắt (xem Hạn chế) |
 | PostgreSQL + pgvector, Redis, Neo4j | Tự cài / AuraDB | Container trong cùng stack |
 

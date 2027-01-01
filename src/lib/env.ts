@@ -21,10 +21,10 @@ const envSchema = z.object({
   LOCAL_EXTRACT_MODEL: z.string().optional(),
   LOCAL_EMBEDDING_MODEL: z.string().default("bge-m3"),
   GEMINI_API_KEY: z.string().optional(),
-  GEMINI_EXTRACT_MODEL: z.string().default("gemini-2.0-flash-lite"),
-  GEMINI_ANSWER_MODEL: z.string().default("gemini-2.0-flash"),
+  GEMINI_EXTRACT_MODEL: z.string().default("gemini-3.5-flash-lite"),
+  GEMINI_ANSWER_MODEL: z.string().default("gemini-3.5-flash-lite"),
   GEMINI_ANSWER_FALLBACK_MODEL: z.string().optional(),
-  GEMINI_EMBEDDING_MODEL: z.string().default("text-embedding-004"),
+  GEMINI_EMBEDDING_MODEL: z.string().default("gemini-embedding-2"),
   EMBED_CONCURRENCY: z.coerce.number().default(6),
   EXTRACT_CONCURRENCY: z.coerce.number().default(6),
   /** Documents processed at the same time by one worker. */

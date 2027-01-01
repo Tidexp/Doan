@@ -20,7 +20,8 @@
     "test:leiden": "tsx scripts/test-leiden.ts",
     "test:graph": "tsx scripts/test-graph.ts",
     "graph:build": "tsx scripts/graph-build.ts",
-    "graph:split": "tsx scripts/graph-split.ts"
+    "graph:split": "tsx scripts/graph-split.ts",
+    "graph:keep": "tsx scripts/keep-aura.ts"
   },
   "dependencies": {
     "@google/generative-ai": "^0.24.1",

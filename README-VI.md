@@ -174,7 +174,7 @@ Chi tiết: [docs/TRIEN-KHAI-NOI-BO.md](docs/TRIEN-KHAI-NOI-BO.md).
          │
          ├──► Parse (pdf-parse/mammoth)
          ├──► Chunk (3500 chars)
-         ├──► Embed (Gemini text-embedding-004)
+         ├──► Embed (gemini-embedding-2)
          ├──► Store:
          │    ├─► PostgreSQL (vector)
          │    └─► Neo4j (graph)
@@ -297,6 +297,27 @@ D:\Doan\
 - User chỉ thấy tài liệu của phòng ban mình có quyền
 
 ## Xử lý sự cố
+
+### Neo4j Aura Free tự tạm dừng
+
+Aura Free tạm dừng khi 72 giờ không có lệnh ghi; lệnh đọc không được tính. Lệnh dưới đây ghi đúng một mốc thời gian vào đồ thị trong `.env`, không đổi dữ liệu nào khác:
+
+```bash
+npm run graph:keep
+```
+
+Để Windows tự chạy lệnh này mỗi 2 ngày, mở PowerShell tại thư mục dự án và chạy một lần:
+
+```powershell
+$lenh = New-ScheduledTaskAction -Execute (Get-Command node).Source -Argument "node_modules\tsx\dist\cli.mjs scripts\keep-aura.ts" -WorkingDirectory (Get-Location).Path
+$lich = New-ScheduledTaskTrigger -Daily -DaysInterval 2 -At 9am
+$chon = New-ScheduledTaskSettingsSet -StartWhenAvailable -RunOnlyIfNetworkAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+Register-ScheduledTask -TaskName "Knowledge OS - giu Aura" -Action $lenh -Trigger $lich -Settings $chon
+```
+
+- Lỡ giờ vì máy tắt thì lệnh chạy khi bạn bật máy và đăng nhập lại. Máy tắt quá 72 giờ thì Aura vẫn dừng; khi đó bấm **Resume** trong Aura Console.
+- Kiểm tra: `Get-ScheduledTaskInfo "Knowledge OS - giu Aura"`, `LastTaskResult` bằng 0 là đã ghi được.
+- Bỏ lịch: `Unregister-ScheduledTask "Knowledge OS - giu Aura"`.
 
 ### Worker không xử lý file
 
