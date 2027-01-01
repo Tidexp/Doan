@@ -1,5 +1,6 @@
 import neo4j, { type ManagedTransaction } from "neo4j-driver";
 import { hasNeo4j } from "@/lib/env";
+import { spacedWords } from "@/lib/rag/question";
 import { getNeo4j, graphTransaction, withGraph } from "./client";
 import type {
   ExtractedConflict,
@@ -229,6 +230,59 @@ export async function traverseRelatedChunks(
     entity: record.get("entity") as string,
     hops: Number(record.get("hops")),
   }));
+}
+
+/**
+ * Things the question names ("phòng kiểm soát nội bộ", also under another name
+ * of theirs) and the passages that mention them, whatever else those say. Names
+ * of two syllables are left out, and so are those that more than `common`
+ * passages have: they would not narrow anything down.
+ */
+export async function chunksNaming(question: string, allowedSourceIds: string[], common = 40) {
+  if (!hasNeo4j() || allowedSourceIds.length === 0) return [];
+  const result = await withGraph((neo) =>
+    neo.executeQuery(
+      `
+      CALL () {
+        MATCH (c:Concept) RETURN c, c.key AS key
+        UNION
+        MATCH (a:Alias)-[:ALIAS_OF]->(c:Concept) RETURN c, a.key AS key
+      }
+      WITH c, " " + replace(replace(key, " – ", " "), " - ", " ") + " " AS name
+      WHERE $asked CONTAINS name AND size(split(trim(name), " ")) >= 3 AND NOT coalesce(c.stop, false)
+      MATCH (c)<-[:INSTANCE_OF]-(m:Entity)
+      WHERE m.sourceId IN $allowed
+      RETURN name, collect(DISTINCT m.chunkId) AS chunkIds
+      `,
+      { asked: spacedWords(question), allowed: allowedSourceIds },
+    ),
+  );
+  const names = result.records.map((r) => ({ name: r.get("name") as string, chunkIds: r.get("chunkIds") as string[] }));
+  // "phòng hành chính nhân sự" is meant, not "hành chính nhân sự" in it.
+  return names.filter(({ name, chunkIds }) => chunkIds.length <= common && !names.some((other) => other.name !== name && other.name.includes(name)));
+}
+
+/**
+ * The organisations that some passages mention, and all passages that mention
+ * the same ones: two steps in the graph, to what the question does not name.
+ */
+export async function organisationsIn(chunkIds: string[], allowedSourceIds: string[], common = 40) {
+  if (!hasNeo4j() || chunkIds.length === 0) return [];
+  const result = await withGraph((neo) =>
+    neo.executeQuery(
+      `
+      MATCH (seed:Entity {type: "ORG"})-[:INSTANCE_OF]->(c:Concept)
+      WHERE seed.chunkId IN $chunkIds AND NOT coalesce(c.stop, false)
+      WITH DISTINCT c
+      MATCH (c)<-[:INSTANCE_OF]-(m:Entity)
+      WHERE m.sourceId IN $allowed
+      RETURN c.key AS name, collect(DISTINCT m.chunkId) AS chunkIds
+      `,
+      { chunkIds, allowed: allowedSourceIds },
+    ),
+  );
+  const names = result.records.map((r) => ({ name: r.get("name") as string, chunkIds: r.get("chunkIds") as string[] }));
+  return names.filter((found) => found.chunkIds.length <= common);
 }
 
 /** Link existing Entity mentions to shared Concept nodes (graphs built before Concepts existed). */

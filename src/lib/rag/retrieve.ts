@@ -1,9 +1,11 @@
-import { and, asc, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { documentChunks, sources } from "@/lib/db/schema";
 import { env, hasGemini } from "@/lib/env";
 import { Bm25Index, type KeywordDocument } from "./bm25";
+import { chunkHeadings } from "./chunk-text";
 import { embedQuery } from "./embeddings";
+import { documentsMeant, namesOfDocuments, partsMeant, typedBare } from "./question";
 
 export type RetrievedChunk = {
   chunkId: string;
@@ -29,7 +31,9 @@ const RRF_K = 60;
 /**
  * Share of the question a keyword hit must contain, rare words counting for more.
  * Every question looks a little like some passage: for 20 questions that the
- * documents do not answer, the best passage reached 0.21.
+ * documents do not answer, the best passage reached 0.21. A long comparison
+ * shares less than that with the passages it needs, so this counts only while
+ * the vector search finds those.
  */
 const MIN_COVERAGE = 0.25;
 export const EMBEDDING_DIMS = 3072;
@@ -176,19 +180,30 @@ async function currentKeywordIndex() {
 async function lexicalSearch(query: string, allowedSourceIds: string[], limit: number) {
   try {
     const index = await currentKeywordIndex();
-    const hits = index.search(query, new Set(allowedSourceIds), limit).filter((hit) => hit.coverage >= MIN_COVERAGE);
+    const hits = index.search(query, new Set(allowedSourceIds), limit);
     if (hits.length === 0) return [];
     const rows = await db
       .select(chunkColumns)
       .from(documentChunks)
       .innerJoin(sources, eq(sources.id, documentChunks.sourceId))
       .where(and(searchableSource(allowedSourceIds), inArray(documentChunks.id, hits.map((hit) => hit.id))));
-    const byId = new Map(rows.map((row) => [row.chunkId, toRetrieved(row, { lexicalHit: true })]));
-    return hits.flatMap((hit) => byId.get(hit.id) ?? []);
+    const byId = new Map(rows.map((row) => [row.chunkId, row]));
+    return hits.flatMap((hit) => {
+      const row = byId.get(hit.id);
+      return row ? [toRetrieved(row, { lexicalHit: hit.coverage >= MIN_COVERAGE })] : [];
+    });
   } catch (error) {
     console.error("Keyword search failed:", error);
     return [];
   }
+}
+
+/** Passages in the order of a keyword search (titles count), those without a word of it last. */
+export async function orderByWords(query: string, chunkIds: string[], allowedSourceIds: string[]) {
+  if (chunkIds.length < 2) return chunkIds;
+  const index = await currentKeywordIndex();
+  const place = new Map(index.search(query, new Set(allowedSourceIds), Infinity).map((hit, i) => [hit.id, i]));
+  return [...chunkIds].sort((a, b) => (place.get(a) ?? Infinity) - (place.get(b) ?? Infinity) || a.localeCompare(b));
 }
 
 function wordShingles(text: string) {
@@ -243,9 +258,9 @@ export async function hybridSearch(
           retrievalHealth.vectorFailures += 1;
           retrievalHealth.lastError = (error instanceof Error ? error.message : String(error)).split("\n")[0];
           console.error("Vector search failed:", retrievalHealth.lastError);
-          return [] as RetrievedChunk[];
+          return null;
         })
-      : Promise.resolve([] as RetrievedChunk[]),
+      : null,
     options.lexical === false
       ? Promise.resolve([] as RetrievedChunk[])
       : lexicalSearch(query, allowedSourceIds, pool),
@@ -264,15 +279,59 @@ export async function hybridSearch(
       });
     });
   };
-  addRanked(vectorHits);
-  addRanked(lexicalHits);
+  addRanked(vectorHits ?? []);
+  // Without the vector search a weak match, after the good ones, is better than none.
+  addRanked([
+    ...lexicalHits.filter((chunk) => chunk.lexicalHit),
+    ...(vectorHits ? [] : lexicalHits.filter((chunk) => !chunk.lexicalHit)),
+  ]);
 
   const minSimilarity = env().RAG_MIN_SIMILARITY;
   const relevant = [...fused.values()].filter(
-    (chunk) => chunk.lexicalHit || (chunk.similarity ?? 0) >= minSimilarity,
+    (chunk) => !vectorHits || chunk.lexicalHit || (chunk.similarity ?? 0) >= minSimilarity,
   );
 
   return dropNearDuplicates(relevant.sort((a, b) => b.score - a.score)).slice(0, limit);
+}
+
+/** The documents a user may search, by name. */
+export async function documentTitles(allowedSourceIds: string[]) {
+  if (allowedSourceIds.length === 0) return [];
+  return db
+    .select({ id: sources.id, title: sources.title })
+    .from(sources)
+    .where(and(inArray(sources.id, allowedSourceIds), inArray(sources.status, [...SEARCHABLE_STATUSES])));
+}
+
+/**
+ * All that the documents named in the question say, in order, and the sections
+ * of other documents under the same names ("công tác phí" in a staff handbook);
+ * nothing when the question asks about a part of them (see `namesOfDocuments`).
+ */
+export async function namedDocuments(question: string, documents: { id: string; title: string }[]): Promise<RetrievedChunk[]> {
+  const said = namesOfDocuments(question, documents.map(({ title }) => title));
+  if (said.names.length === 0) return [];
+  const meant = documentsMeant(said, documents).map(({ id }) => id);
+  const text = sql`(${sources.title} || ' ' || ${documentChunks.content})`;
+  const asTyped = typedBare(question) ? sql`immutable_unaccent(${text})` : text;
+  const rows = await db
+    .select(chunkColumns)
+    .from(documentChunks)
+    .innerJoin(sources, eq(sources.id, documentChunks.sourceId))
+    .where(
+      and(
+        searchableSource(documents.map(({ id }) => id)),
+        or(inArray(documentChunks.sourceId, meant), and(...said.names.map((name) => sql`${asTyped} ILIKE ${`%${name}%`}`))),
+      ),
+    );
+  const headingsOf = (chunk: RetrievedChunk) => chunkHeadings(chunk.content, chunk);
+  const passages = rows.map((row) => toRetrieved(row));
+  const own = partsMeant(said, passages.filter((chunk) => meant.includes(chunk.sourceId)), headingsOf);
+  const others = passages.filter(
+    (chunk) => !meant.includes(chunk.sourceId) && said.saidIn([chunk.title, ...headingsOf(chunk)].join(" ")).length === said.names.length,
+  );
+  return [...own, ...others]
+    .sort((a, b) => a.title.localeCompare(b.title) || a.sourceId.localeCompare(b.sourceId) || (a.chunkIndex ?? 0) - (b.chunkIndex ?? 0));
 }
 
 export async function getChunksByIds(ids: string[]): Promise<RetrievedChunk[]> {

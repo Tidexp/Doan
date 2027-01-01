@@ -1,19 +1,23 @@
 import { Annotation, END, START, StateGraph } from "@langchain/langgraph";
-import { env, hasGemini, hasNeo4j } from "@/lib/env";
+import { env, hasGemini, hasNeo4j, isLocalLLM } from "@/lib/env";
 import type { RetrievalTrace } from "@/lib/db/schema";
 import { graphReachable } from "@/lib/graph/client";
-import { traverseRelatedChunks } from "@/lib/graph/queries";
+import { chunksNaming, organisationsIn, traverseRelatedChunks } from "@/lib/graph/queries";
 import {
   generateAnswer,
   type Citation,
   type HistoryTurn,
 } from "@/lib/rag/generate";
 import { extractSearchTerms } from "@/lib/rag/query-terms";
-import { rerankChunks } from "@/lib/rag/rerank";
+import { asksForSeveral, asksInSteps, asksThroughAnother, fits, forPlacesAsked, spacedWords, spellOut } from "@/lib/rag/question";
+import { MAX_PASSAGES, rerankChunks } from "@/lib/rag/rerank";
 import {
+  documentTitles,
   dropNearDuplicates,
   getChunksByIds,
   hybridSearch,
+  namedDocuments,
+  orderByWords,
   type RetrievedChunk,
 } from "@/lib/rag/retrieve";
 import { rewriteFollowUp } from "@/lib/rag/rewrite";
@@ -32,11 +36,20 @@ export type RetrievalMode = "auto" | "vector-only" | RagRoute;
 const CANDIDATES = 24;
 /** Candidates that only the graph walk found; the rerank step decides whether they move up. */
 const GRAPH_CANDIDATES = 4;
+/** For a comparison or a list: so many from the search, then others that name what was asked. */
+const SEVERAL_CANDIDATES = 40;
+const NAMED_CANDIDATES = 16;
+/** From the search for a question in steps: all of them are read, ungraded. */
+const STEP_CANDIDATES = 20;
+/** Passages read for the unit that a question describes. */
+const FIRST_STEP = 2;
 
 const RagState = Annotation.Root({
   question: Annotation<string>(),
   history: Annotation<HistoryTurn[]>(),
   allowedSourceIds: Annotation<string[]>(),
+  /** Those of them that can be searched (only in "auto"). */
+  documents: Annotation<{ id: string; title: string }[]>(),
   searchQuery: Annotation<string>(),
   route: Annotation<RagRoute>(),
   mode: Annotation<RetrievalMode>(),
@@ -44,14 +57,17 @@ const RagState = Annotation.Root({
   chunks: Annotation<(RetrievedChunk & { rerankScore?: number })[]>(),
   /** Knowledge-graph context for the prompt (global points or local entities/relations). */
   graphContext: Annotation<string>(),
+  /** The answer has to be put together from many passages (comparison, list). */
+  several: Annotation<boolean>(),
 });
 
 // Relational / multi-document questions: the knowledge graph links entities across documents.
 const RELATIONAL =
   /liên quan|quan hệ|so sánh|khác (nhau|gì)|giống (nhau|gì)|mâu thuẫn|trùng lặp|phụ thuộc|ảnh hưởng|chịu trách nhiệm|phụ trách|thuộc (về|phòng)|giữa .+ (và|với) |những (ai|bộ phận|phòng ban|hệ thống|quy trình) nào|liệt kê|tổng hợp|các bên/;
 // Corpus-wide / sensemaking questions: answered from community reports (global search).
+// Not "so sánh … giữa các chi nhánh": the reports leave out figures that the documents have.
 const GLOBAL =
-  /tổng quan|khái quát|bức tranh (chung|tổng thể)|nhìn chung|điểm chung|xu hướng|chủ đề chính|(những|các) (chủ đề|vấn đề|nội dung|lĩnh vực) (chính|nào|quan trọng)|toàn bộ (tài liệu|quy định|chính sách|công ty|hệ thống)|tất cả (các )?(tài liệu|quy định|chính sách)|tổng hợp (các|những|toàn bộ|tất cả)|so sánh (giữa )?(các|những) (đơn vị|chi nhánh|công ty|phòng ban|tài liệu|quy định|chính sách)|giữa các (đơn vị|chi nhánh|công ty|phòng ban)|khác nhau (thế nào|ra sao) giữa các/;
+  /tổng quan|khái quát|bức tranh (chung|tổng thể)|nhìn chung|điểm chung|xu hướng|chủ đề chính|(những|các) (chủ đề|vấn đề|nội dung|lĩnh vực) (chính|nào|quan trọng)|toàn bộ (tài liệu|quy định|chính sách|công ty|hệ thống)|tất cả (các )?(tài liệu|quy định|chính sách)/;
 // Single-fact lookups: one passage usually holds the answer.
 const FACTUAL =
   /là gì|là ai|định nghĩa|bao nhiêu|mấy|khi nào|ngày nào|thời hạn|ở đâu|mức (phạt|lương|phí)|có được .+ không|tóm tắt|(^|\s)gì(\s|\?|$)|(mức|loại|cấp|bước) nào|tên là|ai (là|làm)/;
@@ -59,27 +75,27 @@ const FACTUAL =
 /** Rule-based routing on question shape (cheap, deterministic, explainable). */
 export function classifyRoute(question: string, globalAvailable = false): RagRoute {
   if (!hasNeo4j()) return "vector";
-  const q = question.normalize("NFC").toLowerCase();
-  if (globalAvailable && GLOBAL.test(q)) return "global";
-  const relational = RELATIONAL.test(q);
-  const factual = FACTUAL.test(q);
+  if (globalAvailable && fits(question, GLOBAL)) return "global";
+  const relational = fits(question, RELATIONAL);
+  const factual = fits(question, FACTUAL);
   if (relational && !factual) return "graph";
   if (factual && !relational) return "vector";
   return "hybrid";
 }
 
 async function rewriteNode(state: typeof RagState.State) {
-  const searchQuery =
-    hasGemini() && state.mode !== "vector-only"
-      ? await rewriteFollowUp(state.question, state.history)
-      : state.question;
+  const [standalone, documents] = await Promise.all([
+    hasGemini() && state.mode !== "vector-only" ? rewriteFollowUp(state.question, state.history) : state.question,
+    state.mode === "auto" ? documentTitles(state.allowedSourceIds) : [],
+  ]);
+  const searchQuery = spellOut(standalone, documents.map(({ title }) => title));
   const route: RagRoute =
     state.mode === "auto"
       ? classifyRoute(searchQuery, await hasCommunities())
       : state.mode === "vector-only"
         ? "vector"
         : state.mode;
-  return { searchQuery, route };
+  return { searchQuery, documents, route, several: state.mode === "auto" && asksForSeveral(searchQuery) };
 }
 
 /** Passages that mention what the question mentions, found by walking the knowledge graph. */
@@ -98,7 +114,63 @@ async function graphPassages(question: string, allowedSourceIds: string[]) {
   return chunks.sort((a, b) => (position.get(a.chunkId) ?? 0) - (position.get(b.chunkId) ?? 0));
 }
 
+/**
+ * Characters of passages for one answer. All documents of two branches are
+ * 92,000 (about 30,000 tokens); a local model reads far less than Gemini.
+ */
+const maxContextChars = () => (isLocalLLM() ? 12_000 : 200_000);
+
+/** The first passages, as many as fit into the prompt. */
+function fitting<T extends { content: string }>(chunks: T[]) {
+  let left = maxContextChars();
+  return chunks.filter((chunk) => (left -= chunk.content.length) >= 0);
+}
+
+/**
+ * Candidates for a comparison or a list. The search finds what sounds like the
+ * question; the graph knows every passage that mentions "phòng kiểm soát nội bộ",
+ * also where the rest of the sentence is about something else. For 39 lists,
+ * 91% of the needed passages were found by the search alone and all with both.
+ */
+async function candidatesForSeveral({ searchQuery: question, documents }: typeof RagState.State) {
+  const throughAnother = asksThroughAnother(question);
+  const allowedSourceIds = (throughAnother ? forPlacesAsked(question, documents) : documents).map(({ id }) => id);
+  const fromGraph = async (lookUp: () => ReturnType<typeof chunksNaming>) => {
+    if (!graphReachable()) return [];
+    return lookUp().catch((error: unknown) => {
+      console.warn("Names not looked up in the graph:", error instanceof Error ? error.message.split("\n")[0] : error);
+      return [];
+    });
+  };
+  const [found, names] = await Promise.all([
+    hybridSearch(question, allowedSourceIds, asksInSteps(question) ? STEP_CANDIDATES : SEVERAL_CANDIDATES),
+    fromGraph(() => chunksNaming(question, allowedSourceIds)),
+  ]);
+  // A name in a title is found by the search, which weighs titles.
+  const titles = documents.map(({ title }) => spacedWords(title));
+  const things = names.filter(({ name }) => !titles.some((title) => title.includes(name)));
+  if (throughAnother) {
+    // The first passages say which unit it is, the graph where else that unit is mentioned.
+    const firstStep = found.slice(0, FIRST_STEP).map((chunk) => chunk.chunkId);
+    things.push(...(await fromGraph(() => organisationsIn(firstStep, allowedSourceIds))));
+  }
+  const named = new Set(things.flatMap(({ chunkIds }) => chunkIds));
+  const missed = [...named].filter((id) => !found.some((chunk) => chunk.chunkId === id));
+  // "phòng kế toán" at the branch that was asked about before the one of another branch.
+  const asked = [question, ...things.map(({ name }) => name)].join(" ");
+  const all = [...found, ...(await getChunksByIds((await orderByWords(asked, missed, allowedSourceIds)).slice(0, NAMED_CANDIDATES)))];
+  return dropNearDuplicates([...all.filter((chunk) => named.has(chunk.chunkId)), ...all.filter((chunk) => !named.has(chunk.chunkId))]);
+}
+
 async function retrieveNode(state: typeof RagState.State) {
+  if (state.mode === "auto") {
+    // "So sánh quy chế công tác phí của ba chi nhánh", "Hà Nội quy định gì về mua sắm?": documents
+    // to read whole. A search for the best passages leaves clauses out, and more of them the more there are.
+    const documents = await namedDocuments(state.searchQuery, state.documents);
+    if (documents.length && fitting(documents).length === documents.length) return { chunks: documents };
+    if (state.several) return { candidates: await candidatesForSeveral(state) };
+  }
+
   // Not in "auto": for 114 questions the walk found no right passage that the
   // search had missed, and ranked with the others it pushed right ones out. The
   // forced routes still walk, so that an evaluation can measure it again.
@@ -118,11 +190,14 @@ async function retrieveNode(state: typeof RagState.State) {
 
 async function rerankNode(state: typeof RagState.State) {
   const { RAG_TOP_K, RAG_RERANK } = env();
+  // Graded one by one, the passage that only tells which unit is meant gets 0. Of 24 such
+  // questions 13 kept everything they need after the grading, and 24 without it.
+  const inSteps = state.several && asksInSteps(state.searchQuery);
   const chunks =
-    RAG_RERANK && hasGemini() && state.mode !== "vector-only" && state.candidates.length > RAG_TOP_K
-      ? await rerankChunks(state.searchQuery, state.candidates, RAG_TOP_K)
-      : state.candidates.slice(0, RAG_TOP_K);
-  return { chunks };
+    RAG_RERANK && hasGemini() && state.mode !== "vector-only" && !inSteps && state.candidates.length > RAG_TOP_K
+      ? await rerankChunks(state.searchQuery, state.candidates, RAG_TOP_K, state.several)
+      : state.candidates.slice(0, state.several ? MAX_PASSAGES : RAG_TOP_K);
+  return { chunks: state.several ? fitting(chunks) : chunks };
 }
 
 /** Extra chunks pulled in only because they contradict a selected chunk. */
@@ -209,7 +284,7 @@ const retrievalGraph = new StateGraph(RagState)
   .addEdge(START, "rewrite")
   .addConditionalEdges("rewrite", (s) => (s.route === "global" ? "global" : "retrieve"), ["global", "retrieve"])
   .addConditionalEdges("global", (s) => (s.route === "global" ? END : "retrieve"), [END, "retrieve"])
-  .addEdge("retrieve", "rerank")
+  .addConditionalEdges("retrieve", (s) => (s.chunks.length ? "conflicts" : "rerank"), ["conflicts", "rerank"])
   .addEdge("rerank", "conflicts")
   .addEdge("conflicts", "enrich")
   .addEdge("enrich", END)
@@ -223,7 +298,7 @@ export type RagContext = {
   graphContext?: string;
 };
 
-/** Rewrite → (global | retrieve → rerank → conflicts → graph context). Generation is separate so it can be streamed. */
+/** Rewrite → (global | retrieve → rerank, unless whole documents were read → conflicts → graph context). Generation is separate so it can be streamed. */
 export async function retrieveContext(input: {
   question: string;
   history?: HistoryTurn[];
@@ -234,12 +309,14 @@ export async function retrieveContext(input: {
     question: input.question,
     history: input.history ?? [],
     allowedSourceIds: input.allowedSourceIds,
+    documents: [],
     searchQuery: input.question,
     route: "vector",
     mode: input.mode ?? "auto",
     candidates: [],
     chunks: [],
     graphContext: "",
+    several: false,
   });
   return {
     searchQuery: result.searchQuery,

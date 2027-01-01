@@ -17,6 +17,9 @@ const FALLBACK_QUESTIONS = [
   "Mức phạt là bao nhiêu?",
   "So sánh các tài liệu",
   "Công nghệ nào được sử dụng?",
+  // Passages that do not come from the search: whole documents, and names in the graph.
+  "So sánh quy chế công tác phí của ba chi nhánh.",
+  "Liệt kê những việc Phòng Kiểm soát nội bộ phụ trách.",
 ];
 
 async function main() {

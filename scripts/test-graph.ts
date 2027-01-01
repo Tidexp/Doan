@@ -29,9 +29,11 @@ import postgres from "postgres";
 import { allowedPairs, compatibleParts, mergePairs, whyDifferent } from "../src/lib/graph/merge-groups";
 import { figuresIn, versionWords, whyRejected, withoutUnsupported } from "../src/lib/graph/report-evidence";
 import { firstToAnswer } from "../src/lib/llm/limit";
+import { splitTables } from "../src/lib/markdown-tables";
 import { Bm25Index } from "../src/lib/rag/bm25";
 import { normalizeCitations } from "../src/lib/rag/citation-marks";
-import { orderByGrade } from "../src/lib/rag/rerank";
+import { asksForSeveral, asksInSteps, documentsMeant, forPlacesAsked, namesOfDocuments, partsMeant, spellOut } from "../src/lib/rag/question";
+import { orderByGrade, passagesToKeep } from "../src/lib/rag/rerank";
 import { isExpected, states } from "./expected";
 
 const NEO4J_URI = process.env.TEST_NEO4J_URI ?? "bolt://127.0.0.1:17687";
@@ -64,7 +66,7 @@ type ReportedFinding = { summary: string; explanation: string; passages: string[
 const nothing: (prompt: string) => boolean = () => false;
 const oneEach = (docs: ReportedDocument[]): ReportedFinding[] =>
   docs.map(({ title, passages }) => ({ summary: `Nội dung của ${title}`, explanation: "Giải thích", passages: passages.map((p) => p.label) }));
-const llm = { refuses: nothing, findings: oneEach, summary: "Tóm tắt", extractions: 0, reports: 0, confirmations: 0, embedded: [] as string[] };
+const llm = { refuses: nothing, findings: oneEach, summary: "Tóm tắt", vectors: true, extractions: 0, reports: 0, confirmations: 0, embedded: [] as string[] };
 const isReport = (prompt: string) => prompt.includes("BÁO CÁO CỘNG ĐỒNG");
 const isConfirmation = (prompt: string) => prompt.startsWith("Danh sách cặp tên thực thể");
 
@@ -72,7 +74,7 @@ const isConfirmation = (prompt: string) => prompt.startsWith("Danh sách cặp t
 function extraction(text: string) {
   const labels = [...new Set([...text.matchAll(/\[\[(.+?)\]\]/g)].map((m) => m[1]))];
   return {
-    entities: labels.map((label) => ({ label, type: "CONCEPT", description: `${label} là gì` })),
+    entities: labels.map((label) => ({ label, type: label.startsWith("Hội đồng") ? "ORG" : "CONCEPT", description: `${label} là gì` })),
     relations: labels.slice(1).map((to, i) => ({ from: labels[i], to, predicate: "liên quan", strength: 8 })),
     facts: [...text.matchAll(/\{\{(.+?)\|(.+?)\|(.+?)\}\}/g)].map(([, subject, attribute, value]) => ({ subject, attribute, value })),
   };
@@ -118,6 +120,7 @@ async function startLlm() {
     const send = (status: number, data: unknown) =>
       response.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(data));
     if (input) {
+      if (!llm.vectors) return send(401, { error: "no embedding quota" });
       llm.embedded.push(...input);
       const embedding = (text: string) => [...createHash("sha256").update(text).digest()].map((byte) => byte / 128 - 1);
       return send(200, { data: input.map((text, index) => ({ index, embedding: embedding(text) })) });
@@ -308,6 +311,7 @@ function pureTests() {
           ["Nghỉ 12 ngày [^1].", "Nghỉ 12 ngày [#1]."],
           ["Nghỉ 12 ngày [2]【3】.", "Nghỉ 12 ngày [#2][#3]."],
           ["Theo [#1, #3] và [1;2].", "Theo [#1][#3] và [#1][#2]."],
+          ["Theo [ѣ1] và [ѣ2, ѣ3], [+#4].", "Theo [#1] và [#2][#3], [#4]."],
           ["Đúng rồi [#4].", "Đúng rồi [#4]."],
           ["Ngoặc rỗng [][#1][#2], cả [][3].", "Ngoặc rỗng [#1][#2], cả [#3]."],
           ["Năm [2024], mục [9], [1](https://a.vn), mảng [], [a1].", "Năm [2024], mục [9], [1](https://a.vn), mảng [], [a1]."],
@@ -342,6 +346,70 @@ function pureTests() {
         assert.equal(order([0, 0], [2, 3], [3, 1]), "c3 b d1");
         assert.equal(order([3, 3], [9, 3]), "a b c d3");
         assert.equal(order([0, 0], [1, 0], [2, 0], [3, 0]), "");
+        const kept = (several: boolean) => passagesToKeep([3, 1, 2, 1, 2].map((rerankScore, i) => ({ ...chunks[0], chunkId: `${i}`, rerankScore })), 2, several).map((c) => c.rerankScore);
+        assert.deepEqual([kept(false), kept(true)], [[3, 1], [3, 1, 2, 2]], "câu so sánh, liệt kê giữ thêm mọi đoạn từ 2 điểm");
+      }),
+    () =>
+      test("Câu hỏi: nhận ra câu so sánh, liệt kê; chỉ nêu tên văn bản thì biết đúng những văn bản nào", () => {
+        const several = ["So sánh phụ cấp lưu trú của ba chi nhánh.", "Liệt kê việc Phòng Kế toán phụ trách.", "Chi nhánh nào có phụ cấp lưu trú cao nhất?", "Nội quy năm 2025 thay đổi những gì?", "Tóm tắt nội quy lao động.", "Chi nhánh thưởng nhiều nhất trả lương ngày nào?", "Đơn vị duyệt mua sắm ở Hà Nội còn giữ hồ sơ gì?", "Nơi quản lý tài sản có phải là nơi duyệt công tác không?"];
+        const single = ["Phụ cấp lưu trú của chi nhánh Đà Nẵng là bao nhiêu?", "Ai phê duyệt gói mua sắm trên 200 triệu đồng?", "Đổi mật khẩu bao lâu một lần?", "Chi nhánh Hà Nội cho làm từ xa nhiều nhất mấy ngày?", "Người lao động còn được nghỉ thêm mấy ngày?"];
+        assert.deepEqual([several.filter((q) => !asksForSeveral(q)), single.filter(asksForSeveral)], [[], []]);
+        const withoutAccents = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").replace(/đ/g, "d").replace(/Đ/g, "D");
+        const bare = [...single, "Ở chi nhánh Hà Nội tài sản được kiểm kê mấy lần?", "Phòng nào cập nhật phần mềm?"].map(withoutAccents);
+        assert.deepEqual([several.map(withoutAccents).filter((q) => !asksForSeveral(q)), bare.filter(asksForSeveral)], [[], []], "gõ không dấu");
+        assert.deepEqual([...several, ...single].filter(asksInSteps), [several[2], ...several.slice(-3)], "phải tìm ra nơi nào, đơn vị nào trước");
+        const titles = [
+          ...["Quy chế công tác phí", "Quy định quản lý tài sản", "Quy trình xử lý sự cố"].flatMap((kind) => [`${kind} – Chi nhánh Hà Nội`, `${kind} – Chi nhánh Đà Nẵng`]),
+          "Nội quy lao động – ban hành năm 2024", "Nội quy lao động – ban hành năm 2025", "CHINH_SACH_BAO_HANH_2025",
+        ].map((title, id) => ({ id, title }));
+        const named = (question: string) => documentsMeant(namesOfDocuments(question, titles.map(({ title }) => title)), titles).map(({ id }) => id).join(" ");
+        assert.equal(named("Các chi nhánh quy định công tác phí khác nhau ra sao?"), "0 1");
+        assert.equal(named("So sánh quy trình xử lý sự cố của chi nhánh Đà Nẵng với chi nhánh Hà Nội."), "4 5");
+        assert.equal(named("Quy định của chi nhánh Hà Nội gồm những gì?"), "0 2 4");
+        assert.equal(named("Nội quy lao động 2025 thay đổi những gì so với 2024?"), "6 7");
+        assert.equal(named("So sánh phụ cấp lưu trú của ba chi nhánh."), "", "phụ cấp là một phần của văn bản");
+        assert.equal(named("Tài sản cố định của các chi nhánh khác nhau thế nào?"), "", "không ghép “sự cố” với “quy định”");
+        assert.equal(named("So sánh các quy định."), "");
+        assert.equal(named("Chi nhánh Hà Nội quy định gì về quản lý tài sản?"), "2");
+        assert.equal(named("Quy định về sự cố của công ty là gì?"), "4 5");
+        assert.equal(named("quy dinh cong tac phi cua chi nhanh da nang"), "1", "gõ không dấu");
+        assert.equal(named("Chính sách bảo hành nói gì?"), "8", "tên tệp không dấu");
+        const places = (question: string) => forPlacesAsked(question, [...titles, { id: 9, title: "Sổ tay nhân viên – An Phát Software" }]).map(({ id }) => id).join(" ");
+        assert.equal(places("Ở chi nhánh Hà Nội, đơn vị duyệt mua sắm còn làm gì?"), "0 2 4 6 7 8", "văn bản không nêu nơi nào thì dùng chung");
+        assert.equal(places("o an phat software, phong truc su co con lam gi?"), "6 7 8 9", "gõ không dấu");
+        assert.equal(places("Đơn vị duyệt mua sắm còn làm gì?").split(" ").length, 10);
+        const spelled = (question: string) => spellOut(question, titles.map(({ title }) => title));
+        assert.equal(spelled("Quy định về CTP ở ĐN, cn hn?"), "Quy định về công tác phí ở Đà Nẵng, Chi nhánh Hà Nội?");
+        assert.equal(spelled("qlts o hn"), "quan ly tai san o Ha Noi");
+        for (const same of ["VPN hỏng thì gọi PC hay KPI?", "QUY ĐỊNH CỦA CÔNG TY"]) assert.equal(spelled(same), same, "không đoán bừa; “phí – Chi” không thành “PC”");
+      }),
+    () =>
+      test("Sổ tay dài: chỉ đọc phần nói về điều được hỏi; văn bản ngắn đọc nguyên", () => {
+        const book = (title: string, headings: string[]) => headings.map((heading, i) => ({ sourceId: title, title, heading, content: `${title}\n${heading}\nNội dung ${i}` }));
+        const rest = Array.from({ length: 40 }, (_, i) => `Điều ${i + 10}. Nội quy`);
+        const handbook = (company: string) => book(`Sổ tay nhân viên – ${company}`, ["Điều 1. Mua sắm: báo giá", "Điều 2", "Điều 3. Mua sắm: hồ sơ", ...rest]);
+        const passages = [...handbook("An Phát Software"), ...handbook("An Phát Logistics"), ...book("Quy trình mua sắm – Chi nhánh Hà Nội", ["Điều 1. Báo giá", "Điều 2. Hồ sơ"])];
+        // The end of the line cut the words off this heading; they stand in the text.
+        passages[1].content += " mua sắm";
+        const read = (question: string) => {
+          const said = namesOfDocuments(question, passages.map(({ title }) => title));
+          const meant = documentsMeant(said, passages);
+          return partsMeant(said, meant, ({ heading }) => [heading]).map((passage) => passages.indexOf(passage)).join(" ");
+        };
+        assert.equal(read("An Phát Software quy định gì về mua sắm?"), "0 1 2");
+        assert.equal(read("So sánh mua sắm của An Phát Software và An Phát Logistics."), "0 1 2 43 45");
+        assert.equal(read("Mua sắm ở chi nhánh Hà Nội khác An Phát Software thế nào?"), "0 1 2 86 87");
+        assert.equal(read("Tóm tắt sổ tay An Phát Software.").split(" ").length, 43);
+        passages.slice(0, 43).forEach((passage, i) => (passage.heading = i ? "Điều" : "Điều 1. Thay thế quy trình mua sắm"));
+        assert.equal(read("So sánh sổ tay An Phát Software với mua sắm.").split(" ").length, 45, "một điều chưa phải là một phần");
+      }),
+    () =>
+      test("Câu trả lời: tách bảng khỏi lời văn, cả khi bảng đang viết dở hay thiếu ô", () => {
+        const table = "Kết quả:\n\n| Nơi | Mức |\n| :--- | ---: |\n| Hà Nội | **320.000** [#1] |\n| Đà Nẵng |";
+        const rows = [["Hà Nội", "**320.000** [#1]"], ["Đà Nẵng", ""]];
+        assert.deepEqual(splitTables(`${table}\n\nHết.`), [{ text: "Kết quả:" }, { header: ["Nơi", "Mức"], rows }, { text: "Hết." }]);
+        assert.deepEqual(splitTables("| a \\| b | c<br>d |\n|---|---|"), [{ header: ["a | b", "c\nd"], rows: [] }]);
+        for (const text of ["| Nơi | Mức |", "a | b\nc", "- một\n- hai"]) assert.deepEqual(splitTables(text), [{ text }]);
       }),
     () =>
       test("Hỏi mô hình: mô hình chính trước; nó lỗi, hết lượt hay quá chậm thì mô hình kế tiếp trả lời", async () => {
@@ -418,7 +486,7 @@ async function main() {
   const { processSource } = await import("../src/lib/rag/pipeline");
   const { recordedBuild } = await import("../src/lib/graph/graphrag");
   const { graphStates } = await import("../src/lib/graph/document-state");
-  const { deleteGraphBySourceId, graphSourceIds, replaceSourceGraph } = await import("../src/lib/graph/queries");
+  const { chunksNaming, deleteGraphBySourceId, graphSourceIds, organisationsIn, replaceSourceGraph } = await import("../src/lib/graph/queries");
   const { ensureGraphIndexes } = await import("../src/lib/graph/client");
   const { spreadOverTopics } = await import("../src/lib/graph/cross-document-conflicts");
   const { communitiesView, entitiesView } = await import("../src/lib/graph/explore");
@@ -428,6 +496,7 @@ async function main() {
   const { reindexChunk } = await import("../src/lib/rag/reindex-chunk");
   const { renewVectors, staleChunks } = await import("../src/lib/rag/reembed");
   const { dropNearDuplicates, hybridSearch } = await import("../src/lib/rag/retrieve");
+  const { retrieveContext } = await import("../src/lib/langgraph/router");
   const { conflictFlags, documentChunks, graphBuilds, graphCommunities, sources } = schema;
 
   const setup = postgres(url.href, { max: 1, onnotice: () => undefined });
@@ -884,6 +953,50 @@ async function main() {
     await worker`UPDATE sources SET title = 'Quy định Nghỉ phép' WHERE id = ${leave}`;
     assert.deepEqual([await found("máy phát điện"), await found("tàu thuỷ")], [[], []]);
     await worker.end();
+  });
+
+  await test("So sánh, liệt kê: đồ thị chỉ ra đoạn nhắc đến điều được hỏi, chỉ trong tài liệu được xem", async () => {
+    const [older, everything] = [docs.get("Khen thưởng")!, [...docs.values(), newer]];
+    const naming = async (question: string, allowed: string[]) =>
+      (await chunksNaming(question, allowed)).map(({ name, chunkIds: ids }) => [name.trim(), ids.sort()]);
+    const both = [...(await chunkIds(older)), ...(await chunkIds(newer))].sort();
+    assert.deepEqual(await naming("Hội đồng Khen thưởng được giao những việc gì?", everything), [["hội đồng khen thưởng", both]]);
+    assert.deepEqual(await naming("Hội đồng Khen thưởng được giao những việc gì?", [older]), [["hội đồng khen thưởng", (await chunkIds(older)).sort()]]);
+    const [first] = await naming("Quy Khen thuong dùng vào những việc gì?", everything);
+    assert.equal(first?.[0], "quy khen thuong", "tên viết khác của cùng một khái niệm");
+    assert.deepEqual([await naming("Hội đồng làm gì?", everything), await naming("Hội đồng Khen thưởng", [])], [[], []]);
+    // "Đơn vị xét khen thưởng còn làm gì?": from the passage found first to the others about that unit.
+    const through = async (allowed: string[]) =>
+      (await organisationsIn(await chunkIds(older), allowed)).map(({ name, chunkIds: ids }) => [name, ids.sort()]);
+    assert.deepEqual(await through(everything), [["hội đồng khen thưởng", both]]);
+    assert.deepEqual([await through([older]), await through([])], [[["hội đồng khen thưởng", (await chunkIds(older)).sort()]], []]);
+  });
+
+  await test("So sánh, tổng hợp cả văn bản: đọc nguyên văn bản được nêu tên và mục cùng tên trong sổ tay, chỉ trong tài liệu được xem", async () => {
+    const [bonus2024, leave] = [docs.get("Khen thưởng")!, docs.get("Nghỉ phép")!];
+    const section = (heading: string) => `## ${heading}\n\n${"Người lao động báo trước cho quản lý trực tiếp và lưu hồ sơ đầy đủ. ".repeat(4)}`;
+    // The introduction is short, so the first passage holds it and "Điều 5".
+    const articles = ["Điều 5. Nghỉ phép năm", "Điều 6. Đồng phục", "Điều 7. Nghỉ phép không lương"].map(section);
+    const handbook = await upload("Sổ tay nhân viên", `Dùng cho mọi đơn vị.\n\n${articles.join("\n\n")}\n`);
+    const read = async (question: string, allowed = [...docs.values(), handbook]) =>
+      (await retrieveContext({ question, allowedSourceIds: allowed })).chunks.map((chunk) => `${chunk.sourceId} ${chunk.chunkIndex}`);
+    const whole = (id: string) => [`${id} 0`, `${id} 1`];
+    assert.deepEqual(await read("So sánh quy định Khen thưởng với quy định Nghỉ phép."), [...whole(bonus2024), ...whole(leave)]);
+    assert.deepEqual(await read("Tóm tắt các quy định về nghỉ phép."), [...whole(leave), `${handbook} 0`, `${handbook} 2`]);
+    assert.deepEqual(await read("Tóm tắt các quy định về nghỉ phép.", [leave]), whole(leave));
+    for (const wording of ["Công ty quy định gì về nghỉ phép?", "quy dinh nghi phep", "Quy định về NP nói gì?"])
+      assert.deepEqual(await read(wording), [...whole(leave), `${handbook} 0`, `${handbook} 2`], wording);
+    await remove(handbook);
+  });
+
+  await test("Không tạo được vector: câu so sánh dài vẫn tìm ra đoạn, đoạn khớp nhiều đứng trước", async () => {
+    const everything = [...docs.values(), newer];
+    const question = (n: number) => `So sánh lần ${n} cách toà nhà bảo quản máy phát điện dự phòng, xe tải và cần cẩu ở kho vận`;
+    assert.deepEqual(await hybridSearch(question(1), everything), [], "tìm vector còn chạy: khớp vài chữ là chưa đủ");
+    llm.vectors = false;
+    const found = await hybridSearch(question(2), everything);
+    llm.vectors = true;
+    assert.equal(found[0]?.sourceId, docs.get("Kho vận"));
   });
 
   await test("Lọc trùng: bỏ đoạn lặp lại trong cùng tài liệu, giữ hai chi nhánh chỉ khác nhau một con số", () => {
