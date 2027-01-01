@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  CSSProperties,
   FormEvent,
   ReactNode,
   useCallback,
@@ -10,43 +11,31 @@ import {
   useState,
 } from "react";
 import {
-  ArrowUp,
-  BookOpen,
   Check,
   ChevronDown,
   Copy,
+  History,
   LoaderCircle,
-  MessageSquare,
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
   Plus,
   RotateCcw,
   Search,
-  Sparkles,
   Square,
   ThumbsDown,
   ThumbsUp,
   Trash2,
   X,
 } from "lucide-react";
-import {
-  pageLabel,
-  ResizeHandle,
-  SourcePanel,
-  useResizableWidth,
-  type SourceRef,
-} from "@/components/source-panel";
-
-type Citation = {
-  referenceNumber?: number;
-  sourceId: string;
-  chunkId: string;
-  title: string;
-  snippet: string;
-  pageStart?: number;
-  pageEnd?: number;
-};
+import { AnswerText, type Citation } from "@/components/answer-text";
+import { Suggestions } from "@/components/ask-form";
+import { DocTitle } from "@/components/doc-title";
+import { Modal } from "@/components/modal";
+import { SourceList } from "@/components/source-list";
+import { ResizeHandle, SourcePanel, useResizableWidth, type SourceRef } from "@/components/source-panel";
+import { suggestQuestions } from "@/lib/library";
+import { quotedPart } from "@/lib/quotes";
 
 type Feedback = 1 | -1 | null;
 
@@ -83,7 +72,7 @@ type ConversationSummary = {
   isPinned: boolean;
 };
 
-type ContextSource = { id: string; title: string };
+type ContextSource = { id: string; title: string; departmentId: string | null };
 
 type StoredMessage = {
   id: string;
@@ -93,14 +82,33 @@ type StoredMessage = {
   feedback?: Feedback;
 };
 
-function citationRef(citation: Citation): SourceRef {
+function citationRef(citation: Citation, answer: string): SourceRef {
   return {
     key: `#${citation.referenceNumber}`,
     label: `#${citation.referenceNumber}`,
     sourceId: citation.sourceId,
     chunkId: citation.chunkId,
     title: citation.title,
+    quoted: quotedPart(answer, citation.referenceNumber ?? 0),
   };
+}
+
+/** How the passages were found, in plain words. */
+const ROUTES: Record<string, string> = {
+  vector: "Tìm theo nghĩa và từ khoá",
+  hybrid: "Tìm theo nghĩa, từ khoá và quan hệ trong đồ thị",
+  graph: "Tìm theo quan hệ trong đồ thị",
+  global: "Tổng hợp từ báo cáo chủ đề của cả kho",
+};
+
+/** Heading of the history list that a conversation goes under. */
+function periodOf(conversation: ConversationSummary) {
+  if (conversation.isPinned) return "Đã ghim";
+  const startOfDay = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const days = Math.round((startOfDay(new Date()) - startOfDay(new Date(conversation.createdAt))) / 86_400_000);
+  if (days <= 0) return "Hôm nay";
+  if (days === 1) return "Hôm qua";
+  return days < 7 ? "Trong tuần" : "Trước đó";
 }
 
 /** The citation currently shown in the source panel. */
@@ -108,8 +116,6 @@ type ActiveSource = {
   messageIndex: number;
   citation: Citation;
 };
-
-const CITATION_PATTERN = /\[(#\d+(?:\s*[,;]\s*#?\d+)*)\]/g;
 
 /** Give every citation a stable reference number (old messages may lack one). */
 function withReferenceNumbers(content: string, citations: Citation[] = []) {
@@ -124,99 +130,6 @@ function withReferenceNumbers(content: string, citations: Citation[] = []) {
       citation.referenceNumber ?? cited[index] ?? index + 1,
   }));
 }
-
-/* ------------------------------------------------------------------ */
-/* Answer text with clickable [#n] markers                             */
-/* ------------------------------------------------------------------ */
-
-/** Minimal Markdown for model answers: headings, bullets, **bold**, `code`. */
-function renderMarkdownText(text: string, key: string): ReactNode[] {
-  const normalized = text
-    .replace(/(^|\n)[ \t]*[*-][ \t]+/g, "$1• ")
-    .replace(/(^|\n)#{1,6}[ \t]+([^\n]+)/g, "$1**$2**");
-  return normalized.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/g).map((part, i) => {
-    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
-      return (
-        <strong key={`${key}-${i}`} className="font-semibold">
-          {part.slice(2, -2)}
-        </strong>
-      );
-    }
-    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
-      return (
-        <code key={`${key}-${i}`} className="rounded bg-(--surface-elevated) px-1 font-mono text-[13px]">
-          {part.slice(1, -1)}
-        </code>
-      );
-    }
-    return part;
-  });
-}
-
-function AnswerText({
-  content,
-  citations,
-  activeRef,
-  onCite,
-}: {
-  content: string;
-  citations: Citation[];
-  activeRef?: number;
-  onCite: (citation: Citation) => void;
-}) {
-  const nodes: ReactNode[] = [];
-  let cursor = 0;
-  for (const match of content.matchAll(CITATION_PATTERN)) {
-    const start = match.index ?? 0;
-    if (start > cursor) nodes.push(...renderMarkdownText(content.slice(cursor, start), `t${cursor}`));
-    const numbers = [...match[1].matchAll(/\d+/g)].map((m) => Number(m[0]));
-    nodes.push(
-      <span key={`cite-${start}`} className="whitespace-nowrap">
-        {numbers.map((number) => {
-          const citation = citations.find((c) => c.referenceNumber === number);
-          if (!citation) {
-            return (
-              <span
-                key={number}
-                className="mx-0.5 align-super text-[10px] text-(--text-tertiary)"
-              >
-                #{number}
-              </span>
-            );
-          }
-          const active = activeRef === number;
-          return (
-            <button
-              key={number}
-              type="button"
-              onClick={() => onCite(citation)}
-              title={`${citation.title}\n\n${citation.snippet}`}
-              className={`mx-0.5 inline-flex h-[18px] min-w-[22px] -translate-y-0.5 items-center justify-center rounded-md px-1 align-middle font-mono text-[11px] font-semibold transition ${
-                active
-                  ? "bg-(--accent) text-(--accent-fg)"
-                  : "bg-(--accent-light) text-(--accent) hover:bg-(--accent) hover:text-(--accent-fg)"
-              }`}
-            >
-              {number}
-            </button>
-          );
-        })}
-      </span>,
-    );
-    cursor = start + match[0].length;
-  }
-  if (cursor < content.length) nodes.push(...renderMarkdownText(content.slice(cursor), `t${cursor}`));
-
-  return (
-    <div className="whitespace-pre-wrap text-[15px] leading-7 text-(--text)">
-      {nodes}
-    </div>
-  );
-}
-
-/* ------------------------------------------------------------------ */
-/* Chunk picker dropdown                                               */
-/* ------------------------------------------------------------------ */
 
 function ActionButton({
   label,
@@ -239,8 +152,8 @@ function ActionButton({
       title={label}
       aria-label={label}
       aria-pressed={pressed}
-      className={`rounded-md p-1.5 transition hover:bg-(--hover-bg) disabled:opacity-40 ${
-        pressed ? "text-(--accent)" : "text-(--text-tertiary) hover:text-(--text)"
+      className={`inline-flex min-h-8 items-center gap-1.5 rounded-md px-2 text-sm transition hover:bg-(--hover-bg) disabled:opacity-40 ${
+        pressed ? "font-semibold text-(--accent)" : "text-(--text-secondary) hover:text-(--text)"
       }`}
     >
       {children}
@@ -266,6 +179,8 @@ export default function ChatPage() {
   const conversationRef = useRef<HTMLDivElement>(null);
   const questionRef = useRef<HTMLTextAreaElement>(null);
   const [showHistory, setShowHistory] = useState(true);
+  /** On a phone the history covers the page. */
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [historyFilter, setHistoryFilter] = useState("");
   const [editingConversationId, setEditingConversationId] = useState<string>();
   const [titleDraft, setTitleDraft] = useState("");
@@ -323,6 +238,9 @@ export default function ChatPage() {
     const url = new URL(window.location.href);
     if (id) url.searchParams.set("conversation", id);
     else url.searchParams.delete("conversation");
+    // Read once, when the page opens.
+    url.searchParams.delete("q");
+    url.searchParams.delete("source");
     const method = replace ? "replaceState" : "pushState";
     window.history[method](null, "", `${url.pathname}${url.search}${url.hash}`);
   }
@@ -334,6 +252,7 @@ export default function ChatPage() {
   async function openConversation(id: string, updateUrl = true) {
     if (loading) return;
     setError("");
+    setHistoryOpen(false);
     try {
       const res = await fetch(`/api/chat/${id}`);
       const json = (await res.json()) as { messages?: StoredMessage[]; error?: string };
@@ -363,10 +282,15 @@ export default function ChatPage() {
   }
 
   useEffect(() => {
-    const initialConversationId = new URLSearchParams(window.location.search).get(
-      "conversation",
-    );
+    // ?conversation= opens one; ?q= (home page) asks at once; ?source= asks about one document.
+    const params = new URLSearchParams(window.location.search);
+    const initialConversationId = params.get("conversation");
+    const asked = params.get("q")?.trim();
+    const source = params.get("source");
+    if (source) setSelectedContextSourceIds([source]);
     if (initialConversationId) void openConversation(initialConversationId, false);
+    else if (asked || source) updateConversationUrl(undefined, true);
+    if (asked && !initialConversationId) void submit(asked);
 
     const restoreFromUrl = () => {
       const id = new URLSearchParams(window.location.search).get("conversation");
@@ -429,13 +353,16 @@ export default function ChatPage() {
     }
   }
 
-  async function onSubmit(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    const q = question.trim();
+  async function submit(q: string) {
     if (!q || loading) return;
     setQuestion("");
     setItems((prev) => [...prev, { role: "user", content: q }]);
     await ask(q);
+  }
+
+  function onSubmit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    void submit(question.trim());
   }
 
   /** Regenerate the last answer by re-asking the question before it. */
@@ -590,6 +517,7 @@ export default function ChatPage() {
 
   function startNewChat() {
     if (loading) return;
+    setHistoryOpen(false);
     setItems([]);
     setConversationId(undefined);
     updateConversationUrl(undefined);
@@ -605,178 +533,162 @@ export default function ChatPage() {
     setActive({ messageIndex, citation });
   }
 
-  const activeCitations = useMemo(
-    () => (active ? items[active.messageIndex]?.citations ?? [] : []),
-    [active, items],
+  const activeAnswer = active ? items[active.messageIndex] : undefined;
+  const sourceRefs = useMemo(
+    () => (activeAnswer?.citations ?? []).map((citation) => citationRef(citation, activeAnswer!.content)),
+    [activeAnswer],
   );
-
-  const sourceRefs = useMemo(() => activeCitations.map(citationRef), [activeCitations]);
 
   const filteredConversations = conversations.filter((conversation) =>
     conversation.title.toLowerCase().includes(historyFilter.trim().toLowerCase()),
   );
 
+  const departmentOf = (sourceId: string) => contextSources.find((source) => source.id === sourceId)?.departmentId;
+  const suggestions = useMemo(() => suggestQuestions(contextSources.map((source) => source.title)), [contextSources]);
+  const onlySource = contextSources.find((source) => source.id === selectedContextSourceIds[0]);
+
   /* ---------------- render ---------------- */
 
   return (
     <div className="flex h-full min-h-0">
-      {/* History sidebar */}
+      {/* Earlier questions */}
       <aside
-        style={{ width: showHistory ? historyPanel.width : 56 }}
-        className={`relative hidden shrink-0 flex-col border-r border-(--border) bg-(--surface) md:flex ${
-          historyPanel.dragging ? "" : "transition-[width] duration-200"
+        style={{ "--history": `${showHistory ? historyPanel.width : 56}px` } as CSSProperties}
+        className={`shrink-0 flex-col border-r border-(--border) bg-(--bg) md:relative md:flex md:w-(--history) ${
+          historyOpen ? "fixed inset-0 z-40 flex" : "hidden"
         }`}
       >
-        <div
-          className={`flex h-14 items-center gap-2 border-b border-(--border) px-3 ${
-            showHistory ? "justify-between" : "justify-center"
-          }`}
-        >
-          {showHistory && (
-            <span className="truncate text-sm font-semibold text-(--text)">Lịch sử</span>
-          )}
-          <div className="flex items-center gap-1">
-            {showHistory && (
-              <button
-                type="button"
-                onClick={startNewChat}
-                disabled={loading}
-                className="rounded-md p-1.5 text-(--text-secondary) hover:bg-(--hover-bg) hover:text-(--accent)"
-                title="Trò chuyện mới"
-              >
-                <Plus size={18} />
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setShowHistory((value) => !value)}
-              className="rounded-md p-1.5 text-(--text-secondary) hover:bg-(--hover-bg)"
-              title={showHistory ? "Thu gọn" : "Mở rộng"}
-            >
-              {showHistory ? <PanelLeftClose size={18} /> : <PanelLeftOpen size={18} />}
+        <div className="flex items-center gap-1 p-3">
+          {showHistory ? (
+            <button type="button" onClick={startNewChat} disabled={loading} className="btn-ghost flex-1">
+              <Plus size={17} /> Câu hỏi mới
             </button>
-          </div>
+          ) : null}
+          <button
+            type="button"
+            onClick={() => setShowHistory((value) => !value)}
+            className="hidden rounded-md p-1.5 text-(--text-secondary) hover:bg-(--hover-bg) md:block"
+            title={showHistory ? "Thu gọn" : "Mở danh sách câu đã hỏi"}
+          >
+            {showHistory ? <PanelLeftClose size={19} /> : <PanelLeftOpen size={19} />}
+          </button>
+          <button
+            type="button"
+            onClick={() => setHistoryOpen(false)}
+            className="rounded-md p-2 text-(--text-secondary) md:hidden"
+            aria-label="Đóng"
+          >
+            <X size={20} />
+          </button>
         </div>
 
         {showHistory ? (
           <>
-            <div className="p-3 pb-1">
-              <div className="relative">
-                <Search
-                  size={14}
-                  className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-(--text-tertiary)"
-                />
-                <input
-                  value={historyFilter}
-                  onChange={(event) => setHistoryFilter(event.target.value)}
-                  placeholder="Tìm cuộc trò chuyện"
-                  className="h-8 w-full rounded-md border border-(--border) bg-(--surface-elevated) pl-8 pr-2 text-xs outline-none focus:border-(--accent)"
-                />
-              </div>
+            <div className="relative px-3 pb-2">
+              <Search
+                size={15}
+                className="pointer-events-none absolute left-5.5 top-2.5 text-(--text-tertiary)"
+              />
+              <input
+                type="search"
+                value={historyFilter}
+                onChange={(event) => setHistoryFilter(event.target.value)}
+                placeholder="Tìm câu đã hỏi"
+                aria-label="Tìm câu đã hỏi"
+                className="field min-h-9 py-1 pl-8 text-sm"
+              />
             </div>
-            <div className="min-h-0 flex-1 overflow-y-auto p-2">
-              {historyLoading ? (
+            <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-4">
+              {historyLoading && !conversations.length ? (
                 <div className="flex justify-center py-8">
                   <LoaderCircle className="animate-spin text-(--text-tertiary)" size={22} />
                 </div>
               ) : filteredConversations.length === 0 ? (
-                <div className="py-10 text-center">
-                  <MessageSquare className="mx-auto mb-2 text-(--text-tertiary)" size={28} />
-                  <p className="text-xs text-(--text-secondary)">
-                    {conversations.length ? "Không tìm thấy" : "Chưa có cuộc trò chuyện"}
-                  </p>
-                </div>
+                <p className="py-6 text-sm text-(--text-secondary)">
+                  {conversations.length ? "Không có câu hỏi nào khớp." : "Câu bạn hỏi sẽ được giữ lại ở đây."}
+                </p>
               ) : (
-                <ul className="space-y-0.5">
-                  {filteredConversations.map((conversation) => {
+                <ul>
+                  {filteredConversations.map((conversation, i) => {
                     const isEditing = editingConversationId === conversation.id;
                     const isActive = conversationId === conversation.id;
+                    const period = periodOf(conversation);
+                    const previous = filteredConversations[i - 1];
                     return (
-                      <li
-                        key={conversation.id}
-                        className={`group relative rounded-lg transition ${
-                          isActive ? "bg-(--accent-light)" : "hover:bg-(--hover-bg)"
-                        }`}
-                      >
-                        {isEditing ? (
-                          <form
-                            className="flex items-center gap-1 p-1.5"
-                            onSubmit={(event) => {
-                              event.preventDefault();
-                              const title = titleDraft.trim();
-                              if (title) void updateConversationTitle(conversation.id, title);
-                            }}
-                          >
-                            <input
-                              autoFocus
-                              maxLength={80}
-                              required
-                              value={titleDraft}
-                              onChange={(event) => setTitleDraft(event.target.value)}
-                              onKeyDown={(event) => {
-                                if (event.key === "Escape") setEditingConversationId(undefined);
+                      <li key={conversation.id}>
+                        {!previous || periodOf(previous) !== period ? (
+                          <h2 className="border-b border-(--text) pb-1 pt-4 text-xs font-semibold text-(--text-secondary)">
+                            {period}
+                          </h2>
+                        ) : null}
+                        <div className={`group relative border-b border-(--border) ${isActive ? "bg-(--accent-light)" : "hover:bg-(--hover-bg)"}`}>
+                          {isEditing ? (
+                            <form
+                              className="flex items-center gap-1 py-1.5"
+                              onSubmit={(event) => {
+                                event.preventDefault();
+                                const title = titleDraft.trim();
+                                if (title) void updateConversationTitle(conversation.id, title);
                               }}
-                              className="min-w-0 flex-1 rounded border border-(--border) bg-(--surface-elevated) px-2 py-1 text-sm outline-none focus:border-(--accent)"
-                            />
-                            <button
-                              type="submit"
-                              className="rounded p-1 hover:bg-(--success-light) hover:text-(--success)"
                             >
-                              <Check size={15} />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setEditingConversationId(undefined)}
-                              className="rounded p-1 hover:bg-(--danger-light) hover:text-(--danger)"
-                            >
-                              <X size={15} />
-                            </button>
-                          </form>
-                        ) : (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => void openConversation(conversation.id)}
-                              className="w-full px-3 py-2 pr-16 text-left"
-                            >
-                              <p
-                                className={`truncate text-sm ${
-                                  isActive ? "font-semibold text-(--accent)" : "text-(--text)"
-                                }`}
-                              >
-                                {conversation.title}
-                              </p>
-                              <p className="mt-0.5 text-[11px] text-(--text-tertiary)">
-                                {new Date(conversation.createdAt).toLocaleDateString("vi-VN", {
-                                  day: "numeric",
-                                  month: "short",
-                                  year: "numeric",
-                                })}
-                              </p>
-                            </button>
-                            <div className="absolute right-1.5 top-1/2 flex -translate-y-1/2 gap-0.5 opacity-0 transition group-focus-within:opacity-100 group-hover:opacity-100">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setTitleDraft(conversation.title);
-                                  setEditingConversationId(conversation.id);
+                              <input
+                                autoFocus
+                                maxLength={80}
+                                required
+                                aria-label="Tên mới"
+                                value={titleDraft}
+                                onChange={(event) => setTitleDraft(event.target.value)}
+                                onKeyDown={(event) => {
+                                  if (event.key === "Escape") setEditingConversationId(undefined);
                                 }}
-                                className="rounded p-1 text-(--text-secondary) hover:bg-(--surface-elevated) hover:text-(--accent)"
-                                title="Đổi tên"
-                              >
-                                <Pencil size={13} />
+                                className="field min-h-9 min-w-0 flex-1 px-2 py-1 text-sm"
+                              />
+                              <button type="submit" title="Lưu tên" className="rounded p-1.5 hover:bg-(--hover-bg)">
+                                <Check size={16} />
                               </button>
                               <button
                                 type="button"
-                                onClick={() => void deleteConversation(conversation)}
-                                className="rounded p-1 text-(--text-secondary) hover:bg-(--surface-elevated) hover:text-(--danger)"
-                                title="Xóa"
+                                title="Bỏ"
+                                onClick={() => setEditingConversationId(undefined)}
+                                className="rounded p-1.5 hover:bg-(--hover-bg)"
                               >
-                                <Trash2 size={13} />
+                                <X size={16} />
                               </button>
-                            </div>
-                          </>
-                        )}
+                            </form>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => void openConversation(conversation.id)}
+                                aria-current={isActive ? "true" : undefined}
+                                className="block w-full px-2 py-2 text-left text-sm"
+                              >
+                                <span className={`line-clamp-2 ${isActive ? "font-semibold" : ""}`}>{conversation.title}</span>
+                              </button>
+                              <div className="absolute right-1 top-1 flex rounded-md bg-(--surface-elevated) reveal shadow-sm">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setTitleDraft(conversation.title);
+                                    setEditingConversationId(conversation.id);
+                                  }}
+                                  className="rounded p-1.5 text-(--text-secondary) hover:text-(--accent)"
+                                  title="Đổi tên"
+                                >
+                                  <Pencil size={14} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void deleteConversation(conversation)}
+                                  className="rounded p-1.5 text-(--text-secondary) hover:text-(--danger)"
+                                  title="Xóa"
+                                >
+                                  <Trash2 size={14} />
+                                </button>
+                              </div>
+                            </>
+                          )}
+                        </div>
                       </li>
                     );
                   })}
@@ -791,233 +703,146 @@ export default function ChatPage() {
             />
           </>
         ) : (
-          <div className="flex flex-col items-center gap-1 p-2">
-            <button
-              type="button"
-              onClick={startNewChat}
-              disabled={loading}
-              className="rounded-lg p-2 text-(--text-secondary) hover:bg-(--hover-bg) hover:text-(--accent)"
-              title="Trò chuyện mới"
-            >
-              <Plus size={18} />
-            </button>
-            {conversations.slice(0, 10).map((conversation) => (
-              <button
-                key={conversation.id}
-                type="button"
-                onClick={() => void openConversation(conversation.id)}
-                className={`rounded-lg p-2 transition ${
-                  conversationId === conversation.id
-                    ? "bg-(--accent-light) text-(--accent)"
-                    : "text-(--text-secondary) hover:bg-(--hover-bg)"
-                }`}
-                title={conversation.title}
-              >
-                <MessageSquare size={17} />
-              </button>
-            ))}
-          </div>
-        )}
-      </aside>
-
-      {/* Main chat column */}
-      <section className="flex min-w-0 flex-1 flex-col bg-(--bg)">
-        <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-(--border) bg-(--surface) px-4 sm:px-6">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <Sparkles size={18} className="shrink-0 text-(--accent)" />
-            <h1 className="truncate text-sm font-semibold text-(--text)">
-              {conversations.find((c) => c.id === conversationId)?.title ?? "Hỏi đáp tri thức"}
-            </h1>
-          </div>
           <button
             type="button"
             onClick={startNewChat}
             disabled={loading}
-            className="flex items-center gap-1.5 rounded-lg border border-(--border) px-3 py-1.5 text-xs font-medium text-(--text-secondary) transition hover:border-(--accent) hover:text-(--accent) md:hidden"
+            className="mx-auto rounded-md p-2 text-(--text-secondary) hover:bg-(--hover-bg)"
+            title="Câu hỏi mới"
           >
-            <Plus size={14} /> Mới
+            <Plus size={19} />
           </button>
-        </header>
+        )}
+      </aside>
 
-        <main ref={conversationRef} className="min-h-0 flex-1 overflow-y-auto">
+      {/* Questions and answers */}
+      <section className="flex min-w-0 flex-1 flex-col">
+        <div className="flex items-center justify-between border-b border-(--border) px-4 py-1.5 md:hidden">
+          <button type="button" onClick={() => setHistoryOpen(true)} className="flex min-h-10 items-center gap-2 text-sm">
+            <History size={18} /> Câu đã hỏi
+          </button>
+          <button type="button" onClick={startNewChat} disabled={loading} className="flex min-h-10 items-center gap-1.5 text-sm">
+            <Plus size={18} /> Câu hỏi mới
+          </button>
+        </div>
+
+        <div ref={conversationRef} className="min-h-0 flex-1 overflow-y-auto">
           {items.length === 0 ? (
-            <div className="flex h-full items-center justify-center px-6">
-              <div className="max-w-xl text-center">
-                <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-(--accent-light)">
-                  <Sparkles className="text-(--accent)" size={26} />
-                </div>
-                <h2 className="mt-5 text-2xl font-semibold tracking-tight text-(--text)">
-                  Hỏi về tài liệu doanh nghiệp
-                </h2>
-                <p className="mt-2 text-sm leading-6 text-(--text-secondary)">
-                  Đặt câu hỏi về chính sách, quy trình hoặc hệ thống. Bấm vào số trích dẫn
-                  trong câu trả lời để xem đúng đoạn tài liệu gốc.
-                </p>
-              </div>
+            <div className="mx-auto flex min-h-full max-w-3xl flex-col justify-end px-4 pb-8 pt-6 sm:px-8">
+              <h1 className="display-title text-[28px] sm:text-4xl">Hỏi về quy định, quy trình của công ty</h1>
+              <p className="mt-3 max-w-[58ch] text-(--text-secondary)">
+                Câu trả lời được soạn từ {contextSources.length} văn bản bạn được xem. Mỗi ý có số căn cứ; bấm vào số để đọc
+                đúng điều khoản gốc.
+              </p>
+              {suggestions.length ? (
+                <>
+                  <h2 className="mt-8 text-sm font-semibold">Thử hỏi</h2>
+                  <Suggestions questions={suggestions} onPick={(q) => void submit(q)} />
+                </>
+              ) : null}
             </div>
           ) : (
-            <div className="mx-auto max-w-3xl space-y-8 px-4 py-8 sm:px-6">
+            <div className="mx-auto max-w-3xl px-4 pb-10 pt-2 sm:px-8">
               {items.map((item, index) =>
                 item.role === "user" ? (
-                  <div key={index} className="group flex flex-col items-end gap-1">
-                    <div className="max-w-[85%] rounded-2xl rounded-br-md bg-(--text) px-4 py-2.5 text-(--surface)">
-                      <p className="whitespace-pre-wrap text-[15px] leading-6">{item.content}</p>
-                    </div>
-                    <div className="flex gap-0.5 opacity-0 transition group-focus-within:opacity-100 group-hover:opacity-100">
+                  <div key={index} className="group flex items-start gap-3 border-b-2 border-(--text) pb-2.5 pt-8">
+                    <h2 className="min-w-0 flex-1 whitespace-pre-wrap wrap-break-word text-xl font-semibold leading-snug">
+                      {item.content}
+                    </h2>
+                    <div className="flex shrink-0 reveal">
                       <ActionButton
-                        label={copiedKey === `u${index}` ? "Đã sao chép" : "Sao chép"}
+                        label={copiedKey === `u${index}` ? "Đã sao chép" : "Sao chép câu hỏi"}
                         onClick={() => void copyText(`u${index}`, item.content)}
                       >
-                        {copiedKey === `u${index}` ? <Check size={14} /> : <Copy size={14} />}
+                        {copiedKey === `u${index}` ? <Check size={16} /> : <Copy size={16} />}
                       </ActionButton>
-                      <ActionButton
-                        label="Sửa và gửi lại"
-                        disabled={loading}
-                        onClick={() => editQuestion(item.content)}
-                      >
-                        <Pencil size={14} />
+                      <ActionButton label="Sửa và hỏi lại" disabled={loading} onClick={() => editQuestion(item.content)}>
+                        <Pencil size={16} />
                       </ActionButton>
                     </div>
                   </div>
                 ) : (
-                  <article key={index} className="flex gap-3">
-                    <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-(--accent) text-(--accent-fg)">
-                      <Sparkles size={14} />
-                    </div>
-                    <div className="min-w-0 flex-1 space-y-3">
-                      <AnswerText
-                        content={item.content}
-                        citations={item.citations ?? []}
-                        activeRef={
-                          active?.messageIndex === index
-                            ? active.citation.referenceNumber
-                            : undefined
-                        }
+                  <article key={index} className="space-y-5 pt-5">
+                    <AnswerText
+                      content={item.content}
+                      citations={item.citations ?? []}
+                      activeRef={active?.messageIndex === index ? active.citation.referenceNumber : undefined}
+                      onCite={(citation) => openCitation(index, citation)}
+                    />
+
+                    {item.streaming && !item.content ? (
+                      <p role="status" className="flex items-center gap-2.5 text-(--text-secondary)">
+                        <LoaderCircle className="animate-spin text-(--accent)" size={18} />
+                        Đang tìm trong {selectedContextSourceIds.length || contextSources.length} văn bản…
+                      </p>
+                    ) : null}
+
+                    {!item.streaming && item.citations?.length ? (
+                      <SourceList
+                        citations={item.citations}
+                        activeRef={active?.messageIndex === index ? active.citation.referenceNumber : undefined}
+                        departmentOf={departmentOf}
                         onCite={(citation) => openCitation(index, citation)}
                       />
+                    ) : null}
 
-                      {item.streaming && !item.content && (
-                        <div className="flex items-center gap-2 text-sm text-(--text-secondary)">
-                          <LoaderCircle className="animate-spin text-(--accent)" size={16} />
-                          Đang tìm kiếm trong tài liệu…
-                        </div>
-                      )}
-
-                      {!item.streaming && (
-                      <div className="-ml-1.5 flex items-center gap-0.5">
-                        <ActionButton
-                          label={copiedKey === `a${index}` ? "Đã sao chép" : "Sao chép"}
-                          onClick={() => void copyText(`a${index}`, item.content)}
-                        >
-                          {copiedKey === `a${index}` ? <Check size={14} /> : <Copy size={14} />}
+                    {!item.streaming ? (
+                      <div className="-ml-2 flex flex-wrap items-center gap-x-1">
+                        <ActionButton label="Sao chép câu trả lời" onClick={() => void copyText(`a${index}`, item.content)}>
+                          {copiedKey === `a${index}` ? <Check size={16} /> : <Copy size={16} />}
+                          {copiedKey === `a${index}` ? "Đã chép" : "Chép"}
                         </ActionButton>
-                        {index === items.length - 1 && (
-                          <ActionButton
-                            label="Tạo lại câu trả lời"
-                            disabled={loading}
-                            onClick={() => void retryLast()}
-                          >
-                            <RotateCcw size={14} />
+                        {index === items.length - 1 ? (
+                          <ActionButton label="Trả lời lại câu này" disabled={loading} onClick={() => void retryLast()}>
+                            <RotateCcw size={16} /> Trả lời lại
                           </ActionButton>
-                        )}
-                        {item.citations?.[0] && (
-                          <ActionButton
-                            label="Xem nguồn"
-                            onClick={() => openCitation(index, item.citations![0])}
-                          >
-                            <BookOpen size={14} />
-                          </ActionButton>
-                        )}
-                        {item.id && (
+                        ) : null}
+                        {item.id ? (
                           <>
-                            <span className="mx-1 h-4 w-px bg-(--border)" aria-hidden />
                             <ActionButton
-                              label="Câu trả lời hữu ích"
+                              label="Câu trả lời đúng"
                               pressed={item.feedback === 1}
                               onClick={() => void sendFeedback(index, 1)}
                             >
-                              <ThumbsUp size={14} />
+                              <ThumbsUp size={16} /> Đúng
                             </ActionButton>
                             <ActionButton
-                              label="Câu trả lời chưa tốt"
+                              label="Câu trả lời chưa đúng"
                               pressed={item.feedback === -1}
                               onClick={() => void sendFeedback(index, -1)}
                             >
-                              <ThumbsDown size={14} />
+                              <ThumbsDown size={16} /> Chưa đúng
                             </ActionButton>
                           </>
-                        )}
+                        ) : null}
+                        {item.route ? (
+                          <span className="ml-auto pl-2 text-xs text-(--text-tertiary)">{ROUTES[item.route] ?? item.route}</span>
+                        ) : null}
                       </div>
-                      )}
-
-                      {!item.streaming && (item.citations?.length || item.route) && (
-                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                          {item.citations?.map((citation) => {
-                            const isActive =
-                              active?.messageIndex === index &&
-                              active.citation.referenceNumber === citation.referenceNumber;
-                            return (
-                              <button
-                                key={`${citation.chunkId}-${citation.referenceNumber}`}
-                                type="button"
-                                onClick={() => openCitation(index, citation)}
-                                title={citation.snippet}
-                                className={`flex max-w-[240px] items-center gap-1.5 rounded-full border py-1 pl-1 pr-2.5 text-xs transition ${
-                                  isActive
-                                    ? "border-(--accent) bg-(--accent-light) text-(--accent)"
-                                    : "border-(--border) bg-(--surface-elevated) text-(--text-secondary) hover:border-(--accent) hover:text-(--text)"
-                                }`}
-                              >
-                                <span className="flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-(--accent-light) px-1 font-mono text-[10px] font-semibold text-(--accent)">
-                                  {citation.referenceNumber}
-                                </span>
-                                <span className="truncate">{citation.title}</span>
-                                {citation.pageStart && (
-                                  <span className="shrink-0 text-(--text-tertiary)">
-                                    · {pageLabel(citation)}
-                                  </span>
-                                )}
-                              </button>
-                            );
-                          })}
-                          {item.route && (
-                            <span className="ml-auto rounded-full bg-(--info-light) px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-(--info)">
-                              {item.route}
-                            </span>
-                          )}
-                        </div>
-                      )}
-                    </div>
+                    ) : null}
                   </article>
                 ),
               )}
-              {!loading && items[items.length - 1].role === "user" && (
-                <div className="flex items-center justify-end gap-3 text-sm text-(--text-secondary)">
+              {!loading && items[items.length - 1].role === "user" ? (
+                <div className="flex flex-wrap items-center gap-3 pt-5 text-(--text-secondary)">
                   Câu hỏi này chưa có câu trả lời.
-                  <button
-                    type="button"
-                    onClick={() => void retryLast()}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-(--border) px-3 py-1.5 text-xs font-medium transition hover:border-(--accent) hover:text-(--accent)"
-                  >
-                    <RotateCcw size={13} /> Thử lại
+                  <button type="button" onClick={() => void retryLast()} className="btn-ghost">
+                    <RotateCcw size={16} /> Thử lại
                   </button>
                 </div>
-              )}
+              ) : null}
             </div>
           )}
-        </main>
+        </div>
 
-        <footer className="shrink-0 px-4 pb-4 sm:px-6">
-          <div className="mx-auto max-w-3xl">
-            {error && (
-              <div className="mb-2 rounded-lg border border-(--danger) bg-(--danger-light) px-3 py-2 text-sm text-(--danger)">
+        <footer className="shrink-0 px-4 pb-3 sm:px-8">
+          <div className="mx-auto max-w-[44rem]">
+            {error ? (
+              <p role="alert" className="mb-2 border-2 border-(--danger) bg-(--danger-light) px-3 py-2 text-sm">
                 {error}
-              </div>
-            )}
-            <form
-              onSubmit={onSubmit}
-              className="rounded-2xl border border-(--border) bg-(--surface-elevated) shadow-sm transition focus-within:border-(--accent)"
-            >
+              </p>
+            ) : null}
+            <form onSubmit={onSubmit} className="ask-box">
               <textarea
                 ref={questionRef}
                 rows={2}
@@ -1029,46 +854,40 @@ export default function ChatPage() {
                     event.currentTarget.form?.requestSubmit();
                   }
                 }}
-                placeholder="Đặt câu hỏi về tài liệu…"
+                aria-label="Câu hỏi"
+                placeholder={items.length ? "Hỏi tiếp…" : "Viết câu hỏi của bạn"}
                 disabled={loading}
-                className="block max-h-48 w-full resize-none bg-transparent px-4 pt-3 text-[15px] outline-none disabled:opacity-50"
+                className="block max-h-48 w-full resize-none bg-transparent px-4 pt-3 text-base outline-none disabled:opacity-50"
               />
-              <div className="flex items-center justify-between gap-2 px-2 pb-2">
+              <div className="flex items-center justify-between gap-3 py-2 pl-2 pr-2">
                 <button
                   type="button"
                   onClick={() => setContextDialogOpen(true)}
-                  className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs text-(--text-secondary) transition hover:bg-(--hover-bg) hover:text-(--text)"
+                  className="flex min-w-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-sm text-(--text-secondary) hover:bg-(--hover-bg) hover:text-(--text)"
                 >
-                  <BookOpen size={14} />
-                  {selectedContextSourceIds.length
-                    ? `${selectedContextSourceIds.length} tài liệu`
-                    : "Tất cả tài liệu"}
-                  <ChevronDown size={12} />
+                  <span className="truncate">
+                    Tìm trong{" "}
+                    {selectedContextSourceIds.length === 0
+                      ? "tất cả văn bản"
+                      : selectedContextSourceIds.length === 1 && onlySource
+                        ? onlySource.title
+                        : `${selectedContextSourceIds.length} văn bản đã chọn`}
+                  </span>
+                  <ChevronDown size={15} className="shrink-0" />
                 </button>
                 {loading ? (
-                  <button
-                    type="button"
-                    onClick={stopAnswer}
-                    className="flex h-9 w-9 items-center justify-center rounded-xl bg-(--text) text-(--surface) transition hover:opacity-85"
-                    title="Dừng trả lời"
-                    aria-label="Dừng trả lời"
-                  >
-                    <Square size={14} fill="currentColor" />
+                  <button type="button" onClick={stopAnswer} className="btn-ghost shrink-0">
+                    <Square size={13} fill="currentColor" /> Dừng
                   </button>
                 ) : (
-                  <button
-                    type="submit"
-                    disabled={!question.trim()}
-                    className="flex h-9 w-9 items-center justify-center rounded-xl bg-(--accent) text-(--accent-fg) transition hover:bg-(--accent-hover) disabled:opacity-40"
-                    title="Gửi"
-                  >
-                    <ArrowUp size={18} />
+                  <button type="submit" disabled={!question.trim()} className="btn-primary shrink-0 px-6">
+                    Hỏi
                   </button>
                 )}
               </div>
             </form>
-            <p className="mt-2 text-center text-[11px] text-(--text-tertiary)">
-              AI có thể trả lời sai. Hãy kiểm tra nguồn trích dẫn.
+            <p className="mt-1.5 text-xs text-(--text-tertiary)">
+              Câu trả lời do AI soạn từ văn bản. Hãy mở căn cứ để đối chiếu trước khi dùng.
             </p>
           </div>
         </footer>
@@ -1078,88 +897,66 @@ export default function ChatPage() {
       {active && (
         <SourcePanel
           refs={sourceRefs}
-          active={sourceRefs.find((ref) => ref.chunkId === active.citation.chunkId) ?? citationRef(active.citation)}
+          active={
+            sourceRefs.find((ref) => ref.key === `#${active.citation.referenceNumber}`) ??
+            citationRef(active.citation, activeAnswer?.content ?? "")
+          }
+          departmentOf={departmentOf}
           onSelectRef={(ref) => {
-            const citation = activeCitations.find((c) => `#${c.referenceNumber}` === ref.key);
+            const citation = activeAnswer?.citations?.find((c) => `#${c.referenceNumber}` === ref.key);
             if (citation) openCitation(active.messageIndex, citation);
           }}
           onClose={closeSourcePanel}
         />
       )}
 
-      {/* Context dialog */}
       {contextDialogOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setContextDialogOpen(false);
-          }}
-        >
-          <section
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="context-dialog-title"
-            className="panel flex max-h-[min(80vh,40rem)] w-full max-w-lg flex-col overflow-hidden"
-          >
-            <header className="border-b border-(--border) px-5 py-4">
-              <h2 id="context-dialog-title" className="font-semibold text-(--text)">
-                Chọn tài liệu ngữ cảnh
-              </h2>
-              <p className="mt-1 text-xs text-(--text-secondary)">
-                Chọn một hoặc nhiều tài liệu để giới hạn nội dung trả lời.
-              </p>
-            </header>
-            <div className="min-h-0 flex-1 overflow-y-auto p-3">
-              <label className="mb-2 flex cursor-pointer items-center gap-3 rounded-lg border border-dashed border-(--border) px-3 py-3 text-sm hover:bg-(--hover-bg)">
-                <input
-                  type="checkbox"
-                  checked={selectedContextSourceIds.length === 0}
-                  onChange={() => setSelectedContextSourceIds([])}
-                  className="accent-(--accent)"
-                />
-                <span className="font-medium">Tất cả tài liệu được phép</span>
-              </label>
-              {contextSources.length ? (
-                <div className="space-y-1">
-                  {contextSources.map((source) => (
-                    <label
-                      key={source.id}
-                      className="flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 text-sm hover:bg-(--hover-bg)"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={selectedContextSourceIds.includes(source.id)}
-                        onChange={(event) =>
-                          setSelectedContextSourceIds((current) =>
-                            event.target.checked
-                              ? [...current, source.id]
-                              : current.filter((id) => id !== source.id),
-                          )
-                        }
-                        className="accent-(--accent)"
-                      />
-                      <span className="min-w-0 truncate">{source.title}</span>
-                    </label>
-                  ))}
-                </div>
-              ) : (
-                <p className="px-3 py-6 text-center text-sm text-(--text-secondary)">
-                  Không có tài liệu đã xử lý mà bạn được phép xem.
-                </p>
-              )}
-            </div>
-            <footer className="flex items-center justify-between border-t border-(--border) px-5 py-3">
-              <span className="text-xs text-(--text-secondary)">
-                {selectedContextSourceIds.length
-                  ? `${selectedContextSourceIds.length} tài liệu đã chọn`
-                  : "Đang dùng tất cả tài liệu"}
+        <Modal
+          title="Tìm trong văn bản nào?"
+          onClose={() => setContextDialogOpen(false)}
+          footer={
+            <>
+              <span className="mr-auto text-sm text-(--text-secondary)">
+                {selectedContextSourceIds.length ? `Đã chọn ${selectedContextSourceIds.length} văn bản` : "Đang tìm trong tất cả"}
               </span>
               <button type="button" onClick={() => setContextDialogOpen(false)} className="btn-primary">
                 Xong
               </button>
-            </footer>
-          </section>
-        </div>
+            </>
+          }
+        >
+          <label className="flex min-h-11 cursor-pointer items-center gap-3 border-b-2 border-(--text) font-semibold">
+            <input
+              type="checkbox"
+              checked={selectedContextSourceIds.length === 0}
+              onChange={() => setSelectedContextSourceIds([])}
+              className="h-4.5 w-4.5 accent-(--accent)"
+            />
+            Tất cả {contextSources.length} văn bản tôi được xem
+          </label>
+          {contextSources.length ? (
+            contextSources.map((source) => (
+              <label
+                key={source.id}
+                className="flex min-h-11 cursor-pointer items-center gap-3 border-b border-(--border) py-2 hover:bg-(--hover-bg)"
+              >
+                <input
+                  type="checkbox"
+                  checked={selectedContextSourceIds.includes(source.id)}
+                  onChange={(event) =>
+                    setSelectedContextSourceIds((current) =>
+                      event.target.checked ? [...current, source.id] : current.filter((id) => id !== source.id),
+                    )
+                  }
+                  className="h-4.5 w-4.5 shrink-0 accent-(--accent)"
+                />
+                <DocTitle title={source.title} departmentId={source.departmentId} />
+              </label>
+            ))
+          ) : (
+            <p className="py-6 text-(--text-secondary)">Chưa có văn bản nào đã xử lý xong mà bạn được xem.</p>
+          )}
+        </Modal>
       )}
     </div>
   );

@@ -1,25 +1,18 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import {
-  AlertTriangle,
-  Check,
-  ChevronDown,
-  ChevronsDownUp,
-  ChevronsUpDown,
-  Copy,
-  Flag,
-  GitCompare,
-  Network,
-  RotateCcw,
-  Search,
-  Trash2,
-  X,
-} from "lucide-react";
-import { ForceGraph, NEO_COLORS, type ForceEdge, type ForceNode, type NodeKind } from "@/components/force-graph";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Check, Flag, Network, RotateCcw, Search, Trash2, X } from "lucide-react";
+import { DocTitle } from "@/components/doc-title";
+import { useFileColour } from "@/components/file-colours";
+import { ForceGraph, type ForceEdge, type ForceNode, type NodeKind } from "@/components/force-graph";
+import { Passage } from "@/components/passage";
 import { SourcePanel, type SourceRef } from "@/components/source-panel";
-import { AdminTabs } from "../admin-tabs";
+import { useLibrary } from "@/components/use-library";
+import { Versus } from "@/components/versus";
+import { splitTitle } from "@/lib/library";
+import { blocksOf, markBlocks, ownSentences } from "@/lib/quotes";
+import { fold } from "@/lib/utils";
 
 type Status = "open" | "resolved" | "dismissed";
 type Review = {
@@ -90,42 +83,26 @@ const STATUS_TABS: Array<{ value: Status | "all"; label: string }> = [
   { value: "all", label: "Tất cả" },
 ];
 
-const STATUS_BADGE: Record<Status, { label: string; className: string }> = {
-  open: { label: "Chờ xử lý", className: "bg-(--warning-light) text-(--warning)" },
-  resolved: { label: "Đã xử lý", className: "bg-(--success-light) text-(--success)" },
-  dismissed: { label: "Đã bỏ qua", className: "bg-(--hover-bg) text-(--muted)" },
-};
-
-const KINDS: Record<string, NodeKind> = {
-  document: { label: "Tài liệu", color: NEO_COLORS.orange },
-  topic: { label: "Chủ đề mâu thuẫn", color: NEO_COLORS.blue },
-  department: { label: "Phòng ban", color: NEO_COLORS.beige, text: "#3b3226" },
-};
-
-const TOPIC_KINDS: Record<string, NodeKind> = {
-  topic: { label: "Chủ đề", color: NEO_COLORS.blue },
-  conflict: { label: "Tài liệu của mâu thuẫn", color: NEO_COLORS.red },
-  document: { label: "Tài liệu khác", color: NEO_COLORS.orange },
-};
-
-const fold = (s: string) => s.normalize("NFD").replace(/\p{Diacritic}/gu, "").replace(/đ/gi, "d").toLowerCase();
-const short = (s: string, n = 22) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+/** Findings shown at once; the rest on demand. */
+const PAGE = 20;
 const topicId = (c: Conflict) => `topic:${fold(`${c.subject ?? ""}|${c.attribute ?? ""}`)}`;
+/** What a contradiction is about: "Quà sinh nhật: giá trị". */
+const topicOf = (c: Conflict) =>
+  c.subject && c.attribute
+    ? `${c.subject.charAt(0).toLocaleUpperCase("vi")}${c.subject.slice(1)}: ${c.attribute}`
+    : "Hai chỗ trong cùng một văn bản";
+const when = (date: string) => new Date(date).toLocaleString("vi-VN", { dateStyle: "short", timeStyle: "short" });
+const inTwoLines = (title: string) => {
+  const { name, unit } = splitTitle(title);
+  return unit ? `${name}\n${unit}` : name;
+};
 
-function ReviewLine({ review, conflict }: { review: Review; conflict?: Conflict }) {
-  const correctTitle =
-    conflict && review.correctSourceId
-      ? review.correctSourceId === conflict.leftSourceId
-        ? conflict.leftTitle
-        : conflict.rightTitle
-      : null;
+function ReviewLine({ review }: { review: Review }) {
   return (
-    <p className="text-xs text-(--muted)">
-      {review.status === "dismissed" ? "Đánh dấu không phải vấn đề" : "Đã xử lý"}
-      {correctTitle ? <> · bản đúng: <span className="font-medium text-(--text)">{correctTitle}</span></> : null}
-      {review.reviewerName ? ` · ${review.reviewerName}` : ""} ·{" "}
-      {new Date(review.reviewedAt).toLocaleString("vi-VN", { dateStyle: "short", timeStyle: "short" })}
-      {review.note ? <> · “{review.note}”</> : null}
+    <p className="text-sm text-(--text-secondary)">
+      {review.status === "dismissed" ? "Đã bỏ qua: không phải vấn đề" : "Đã xử lý"}
+      {review.reviewerName ? `, ${review.reviewerName}` : ""}, {when(review.reviewedAt)}
+      {review.note ? `. Ghi chú: ${review.note}` : ""}
     </p>
   );
 }
@@ -133,19 +110,13 @@ function ReviewLine({ review, conflict }: { review: Review; conflict?: Conflict 
 function Reports({ reports }: { reports: Report[] }) {
   if (!reports.length) return null;
   return (
-    <div className="rounded-lg border border-(--warning)/40 bg-(--warning-light) px-3 py-2 text-xs">
-      <p className="font-medium text-(--warning)">
-        <Flag size={12} className="mr-1 inline" />
-        {reports.length} nhân viên báo cáo cảnh báo này sai
-      </p>
-      <ul className="mt-1 space-y-0.5 text-(--text)">
+    <div className="border-l-4 border-(--warning) bg-(--warning-light) px-3 py-2 text-sm">
+      <p className="font-semibold">{reports.length} nhân viên báo cảnh báo này sai</p>
+      <ul>
         {reports.map((r) => (
           <li key={r.id}>
-            <span className="font-medium">{r.reporterName ?? "Ẩn danh"}</span>
-            {r.message ? `: “${r.message}”` : " (không ghi lý do)"}
-            <span className="text-(--muted)">
-              {" "}· {new Date(r.createdAt).toLocaleString("vi-VN", { dateStyle: "short", timeStyle: "short" })}
-            </span>
+            {r.reporterName ?? "Ẩn danh"}
+            {r.message ? `: “${r.message}”` : " (không ghi lý do)"}, {when(r.createdAt)}
           </li>
         ))}
       </ul>
@@ -153,52 +124,26 @@ function Reports({ reports }: { reports: Report[] }) {
   );
 }
 
-function SectionHeader({
-  title,
-  subtitle,
-  open,
-  onToggle,
-  icon,
-}: {
-  title: string;
-  subtitle?: string;
-  open: boolean;
-  onToggle: () => void;
-  icon: React.ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onToggle}
-      aria-expanded={open}
-      className="flex w-full items-center gap-2 px-4 py-3.5 text-left sm:px-6"
-    >
-      {icon}
-      <span className="min-w-0 flex-1">
-        <span className="block font-semibold">{title}</span>
-        {subtitle ? <span className="block text-xs text-(--muted)">{subtitle}</span> : null}
-      </span>
-      <ChevronDown size={18} className={`shrink-0 text-(--muted) transition-transform ${open ? "" : "-rotate-90"}`} />
-    </button>
-  );
-}
-
 export default function QualityClient({ role, initialQuery = "" }: { role: string; initialQuery?: string }) {
   const [status, setStatus] = useState<Status | "all">(initialQuery ? "all" : "open");
   const [kind, setKind] = useState<"all" | "conflict" | "duplicate">("all");
   const [onlyReported, setOnlyReported] = useState(false);
-  const [query, setQuery] = useState(initialQuery);
+  // A link from a document asks for one finding, by its key.
+  const [onlyKey, setOnlyKey] = useState(initialQuery.includes("|") ? initialQuery : "");
+  const [query, setQuery] = useState(onlyKey ? "" : initialQuery);
   const [data, setData] = useState<Payload | null>(null);
   const [error, setError] = useState("");
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [selectedNode, setSelectedNode] = useState<string | null>(null);
-  const [sections, setSections] = useState({ graph: true, conflicts: true, duplicates: true });
-  const [openItems, setOpenItems] = useState<Set<string>>(new Set());
+  const [showGraph, setShowGraph] = useState(false);
+  const [limits, setLimits] = useState({ conflicts: PAGE, duplicates: PAGE });
   const [detail, setDetail] = useState<Record<string, "graph" | "compare" | undefined>>({});
   const [topics, setTopics] = useState<Record<string, TopicFact[] | string>>({});
   const [pairs, setPairs] = useState<Record<string, ChunkPair[] | string>>({});
   const [panel, setPanel] = useState<Panel | null>(null);
+  const { departmentOf } = useLibrary();
+  const fileColour = useFileColour();
 
   const load = useCallback(async () => {
     setError("");
@@ -238,18 +183,18 @@ export default function QualityClient({ role, initialQuery = "" }: { role: strin
   }
 
   async function deleteDocument(id: string, title: string, key: string) {
-    if (!window.confirm(`Xoá vĩnh viễn tài liệu "${title}"? Thao tác này không hoàn tác được.`)) return;
+    if (!window.confirm(`Xóa vĩnh viễn văn bản "${title}"? Thao tác này không hoàn tác được.`)) return;
     setBusyKey(key);
     try {
       const response = await fetch(`/api/documents/${id}`, { method: "DELETE" });
       if (!response.ok) {
         const json = await response.json().catch(() => ({}));
-        throw new Error(json.error ?? "Không xoá được tài liệu.");
+        throw new Error(json.error ?? "Không xóa được văn bản.");
       }
       if (panel?.active.sourceId === id) setPanel(null);
       await load();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Không xoá được tài liệu.");
+      setError(e instanceof Error ? e.message : "Không xóa được văn bản.");
     } finally {
       setBusyKey(null);
     }
@@ -272,15 +217,6 @@ export default function QualityClient({ role, initialQuery = "" }: { role: strin
     return response.ok ? json.pairs : [];
   }
 
-  function toggleItem(key: string) {
-    setOpenItems((s) => {
-      const next = new Set(s);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  }
-
   function toggleDetail(key: string, mode: "graph" | "compare") {
     setDetail((d) => ({ ...d, [key]: d[key] === mode ? undefined : mode }));
   }
@@ -289,49 +225,47 @@ export default function QualityClient({ role, initialQuery = "" }: { role: strin
 
   function openConflictSide(c: Conflict, side: "left" | "right") {
     const refs: SourceRef[] = [
-      { key: `${c.key}|A`, label: "Bên A", sourceId: c.leftSourceId, chunkId: c.leftChunkId, title: c.leftTitle },
-      { key: `${c.key}|B`, label: "Bên B", sourceId: c.rightSourceId, chunkId: c.rightChunkId, title: c.rightTitle },
+      { key: `${c.key}|A`, label: "", sourceId: c.leftSourceId, chunkId: c.leftChunkId, title: c.leftTitle, quoted: c.leftText },
+      { key: `${c.key}|B`, label: "", sourceId: c.rightSourceId, chunkId: c.rightChunkId, title: c.rightTitle, quoted: c.rightText },
     ];
-    setPanel({ refs, active: side === "left" ? refs[0] : refs[1], mark: "Đoạn có mâu thuẫn" });
+    setPanel({ refs, active: side === "left" ? refs[0] : refs[1], mark: `Chỗ ghi “${side === "left" ? c.leftText : c.rightText}”` });
   }
 
-  async function openDuplicateSide(d: Duplicate, side: "left" | "right") {
-    const list = await loadPairs(d);
-    const refs: SourceRef[] = list.slice(0, 8).flatMap((p, i) => [
-      { key: `${d.key}|A${i}`, label: `A${i + 1}`, sourceId: d.leftSourceId, chunkId: p.left.chunkId, title: d.leftTitle },
-      { key: `${d.key}|B${i}`, label: `B${i + 1}`, sourceId: d.rightSourceId, chunkId: p.right.chunkId, title: d.rightTitle },
-    ]);
-    if (!refs.length) {
-      const fallback = side === "left"
-        ? { key: `${d.key}|A`, label: "A", sourceId: d.leftSourceId, chunkId: null, title: d.leftTitle }
-        : { key: `${d.key}|B`, label: "B", sourceId: d.rightSourceId, chunkId: null, title: d.rightTitle };
-      setPanel({ refs: [fallback], active: fallback, mark: "Đoạn trùng lặp" });
-      return;
-    }
-    setPanel({ refs, active: refs[side === "left" ? 0 : 1], mark: "Đoạn trùng lặp" });
+  function openDuplicate(d: Duplicate, side: "left" | "right") {
+    const refs: SourceRef[] = [
+      { key: `${d.key}|A`, label: "", sourceId: d.leftSourceId, chunkId: null, title: d.leftTitle },
+      { key: `${d.key}|B`, label: "", sourceId: d.rightSourceId, chunkId: null, title: d.rightTitle },
+    ];
+    setPanel({ refs, active: side === "left" ? refs[0] : refs[1], mark: "" });
   }
 
   /** Every place a document is involved in a finding, as tabs; opens on the first. */
   function openDocument(docId: string, title: string) {
     const refs: SourceRef[] = [];
-    let n = 0;
     for (const c of data?.conflicts ?? []) {
-      if (c.leftSourceId === docId && c.leftChunkId) refs.push({ key: `${c.key}|L`, label: `#${++n}`, sourceId: docId, chunkId: c.leftChunkId, title });
-      else if (c.rightSourceId === docId && c.rightChunkId) refs.push({ key: `${c.key}|R`, label: `#${++n}`, sourceId: docId, chunkId: c.rightChunkId, title });
+      const side =
+        c.leftSourceId === docId
+          ? { chunkId: c.leftChunkId, quoted: c.leftText }
+          : c.rightSourceId === docId
+            ? { chunkId: c.rightChunkId, quoted: c.rightText }
+            : null;
+      if (!side?.chunkId) continue;
+      const same = refs.find((ref) => ref.chunkId === side.chunkId);
+      if (same) same.quoted += `\n${side.quoted}`;
+      else refs.push({ key: c.key, label: `${refs.length + 1}`, sourceId: docId, title, ...side });
     }
-    const unique = refs.filter((r, i) => refs.findIndex((x) => x.chunkId === r.chunkId) === i);
-    const active = unique[0] ?? { key: `doc|${docId}`, label: "Tài liệu", sourceId: docId, chunkId: null, title };
-    setPanel({ refs: unique.length ? unique : [active], active, mark: "Đoạn có vấn đề" });
+    const active = refs[0] ?? { key: `doc|${docId}`, label: "", sourceId: docId, chunkId: null, title };
+    setPanel({ refs: refs.length ? refs : [active], active, mark: refs.length ? "Chỗ ghi khác văn bản khác" : "" });
   }
 
   /* ---------------- filtering ---------------- */
 
   const matchesQuery = useCallback(
     (key: string, text: string) => {
-      const q = query.trim();
-      return !q || key === q || fold(text).includes(fold(q));
+      if (onlyKey) return key === onlyKey;
+      return fold(text).includes(fold(query.trim()));
     },
-    [query],
+    [query, onlyKey],
   );
   const touches = (item: { leftSourceId: string; rightSourceId: string }) =>
     !selectedNode ||
@@ -353,9 +287,6 @@ export default function QualityClient({ role, initialQuery = "" }: { role: strin
       touches(d) &&
       matchesQuery(d.key, `${d.leftTitle} ${d.rightTitle}`),
   );
-  const allKeys = [...conflicts.map((c) => c.key), ...duplicates.map((d) => d.key)];
-  const allOpen = allKeys.length > 0 && allKeys.every((k) => openItems.has(k));
-
   const count = (s: Status | "all") => {
     if (!data) return 0;
     const c = data.counts.conflicts;
@@ -371,501 +302,397 @@ export default function QualityClient({ role, initialQuery = "" }: { role: strin
     const nodes = new Map<string, ForceNode>();
     const edges: ForceEdge[] = [];
     const docs = new Map((data?.graph.nodes ?? []).map((d) => [d.id, d]));
-    const shownConflicts = conflicts;
-    const shownDuplicates = duplicates;
-    const addDoc = (id: string, title: string) => {
-      const doc = docs.get(id);
+    const kinds: Record<string, NodeKind> = { topic: { label: "Chỗ ghi khác nhau", color: "var(--danger)" } };
+    const addDoc = (id: string, title: string, alert: boolean) => {
+      const { departmentId, departmentName } = docs.get(id) ?? { departmentId: null, departmentName: null };
+      const kind = departmentId ?? "none";
+      kinds[kind] = { label: departmentName ?? "Chưa phân loại", color: fileColour(departmentId), shape: "file" };
       const existing = nodes.get(id);
-      const weight = (existing?.weight ?? 0) + 1;
       nodes.set(id, {
         id,
-        label: short(title, 40),
-        kind: "document",
-        weight,
-        title: `${title}${doc?.departmentName ? ` · ${doc.departmentName}` : ""}`,
-        alert: existing?.alert,
+        label: inTwoLines(title),
+        kind,
+        weight: (existing?.weight ?? 0) + 1,
+        title,
+        alert: alert || existing?.alert,
       });
-      if (doc?.departmentId && doc.departmentName) {
-        const deptId = `dept:${doc.departmentId}`;
-        nodes.set(deptId, { id: deptId, label: doc.departmentName, kind: "department", weight: 2, title: `Phòng ban ${doc.departmentName}` });
-        if (!edges.some((e) => e.id === `belongs|${id}`)) {
-          edges.push({ id: `belongs|${id}`, source: id, target: deptId, label: "THUỘC", tone: "muted" });
-        }
-      }
     };
-    for (const c of shownConflicts) {
-      addDoc(c.leftSourceId, c.leftTitle);
-      if (c.rightSourceId !== c.leftSourceId) addDoc(c.rightSourceId, c.rightTitle);
-      if (c.status === "open") {
-        for (const id of [c.leftSourceId, c.rightSourceId]) nodes.set(id, { ...nodes.get(id)!, alert: true });
-      }
-      const tid = topicId(c);
-      const topicLabel = c.subject ?? "Mâu thuẫn";
-      const t = nodes.get(tid);
-      nodes.set(tid, {
-        id: tid,
-        label: topicLabel,
-        kind: "topic",
-        weight: (t?.weight ?? 0) + 1,
-        title: `${c.subject ?? ""} · ${c.attribute ?? ""}`,
-      });
+    for (const c of conflicts) {
+      const open = c.status === "open";
+      addDoc(c.leftSourceId, c.leftTitle, open);
+      addDoc(c.rightSourceId, c.rightTitle, open);
+      const topic = topicId(c);
+      nodes.set(topic, { id: topic, label: topicOf(c), kind: "topic", weight: (nodes.get(topic)?.weight ?? 0) + 1, title: topicOf(c) });
       const tone = (sideId: string): ForceEdge["tone"] =>
-        c.status === "open"
-          ? "danger"
-          : c.review?.correctSourceId === sideId
-            ? "success"
-            : "muted";
+        open ? "danger" : c.review?.correctSourceId === sideId ? "success" : "muted";
       edges.push(
-        { id: `${c.key}|L`, source: c.leftSourceId, target: tid, label: c.leftText, tone: tone(c.leftSourceId), title: `${c.leftTitle}: ${c.leftText}` },
-        { id: `${c.key}|R`, source: c.rightSourceId, target: tid, label: c.rightText, tone: tone(c.rightSourceId), title: `${c.rightTitle}: ${c.rightText}` },
+        { id: `${c.key}|L`, source: c.leftSourceId, target: topic, label: c.leftText, tone: tone(c.leftSourceId), title: `${c.leftTitle}: ${c.leftText}` },
+        { id: `${c.key}|R`, source: c.rightSourceId, target: topic, label: c.rightText, tone: tone(c.rightSourceId), title: `${c.rightTitle}: ${c.rightText}` },
       );
     }
-    for (const d of shownDuplicates) {
-      addDoc(d.leftSourceId, d.leftTitle);
-      addDoc(d.rightSourceId, d.rightTitle);
+    for (const d of duplicates) {
+      addDoc(d.leftSourceId, d.leftTitle, false);
+      addDoc(d.rightSourceId, d.rightTitle, false);
       edges.push({
         id: d.key,
         source: d.leftSourceId,
         target: d.rightSourceId,
-        label: `TRÙNG LẶP ${(d.similarity * 100).toFixed(0)}%`,
+        label: `giống ${(d.similarity * 100).toFixed(0)}%`,
         tone: d.status === "open" ? "warning" : "muted",
         dashed: true,
         weight: 1 + Math.min(1.5, d.chunkPairs / 6),
-        title: `${d.chunkPairs} cặp đoạn trùng`,
+        title: `${d.chunkPairs} mục giống nhau`,
       });
     }
-    return { nodes: [...nodes.values()], edges };
+    return { nodes: [...nodes.values()], edges, kinds };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data, kind, onlyReported, query]);
+  }, [data, kind, onlyReported, query, onlyKey]);
 
   function onGraphNode(node: ForceNode) {
-    if (node.kind === "document") {
-      setSelectedNode(node.id);
-      openDocument(node.id, node.title?.split(" · ")[0] ?? node.label);
-    } else if (node.kind === "topic") {
-      setSelectedNode((cur) => (cur === node.id ? null : node.id));
-    } else {
-      setSelectedNode(null);
-    }
+    setSelectedNode((current) => (current === node.id ? null : node.id));
+    if (node.kind !== "topic") openDocument(node.id, node.title ?? node.label);
   }
 
   function onGraphEdge(edge: ForceEdge) {
-    const [key, side] = [edge.id.replace(/\|[LR]$/, ""), edge.id.slice(-1)];
-    const c = data?.conflicts.find((x) => x.key === key);
-    if (c) {
-      openConflictSide(c, side === "L" ? "left" : "right");
-      setOpenItems((s) => new Set(s).add(c.key));
-      return;
-    }
+    const c = data?.conflicts.find((x) => x.key === edge.id.replace(/\|[LR]$/, ""));
     const d = data?.duplicates.find((x) => x.key === edge.id);
-    if (d) {
-      void openDuplicateSide(d, "left");
-      setOpenItems((s) => new Set(s).add(d.key));
-    }
+    if (c) openConflictSide(c, edge.id.endsWith("|L") ? "left" : "right");
+    else if (d) openDuplicate(d, "left");
   }
 
   /* ---------------- render ---------------- */
 
-  const sideBox = (
-    side: { id: string; title: string; text: string },
-    chosen: boolean,
-    onOpen: () => void,
-  ) => (
-    <button
-      type="button"
-      onClick={onOpen}
-      title="Mở đoạn nguồn"
-      className={`block w-full rounded-lg border px-3 py-2 text-left transition hover:border-(--accent) ${
-        chosen ? "border-(--success) bg-(--success-light)" : "border-(--line) bg-(--bg)"
-      }`}
-    >
-      <span className="block font-medium">
-        “{side.text}”{chosen ? <Check size={14} className="ml-1 inline text-(--success)" /> : null}
-      </span>
-      <span className="mt-1 block truncate text-xs text-(--muted)">{side.title}</span>
-    </button>
+  const document = (id: string, title: string) => <DocTitle title={title} departmentId={departmentOf(id)} />;
+  const note = (key: string) => (
+    <input
+      value={notes[key] ?? ""}
+      onChange={(e) => setNotes((n) => ({ ...n, [key]: e.target.value }))}
+      placeholder="Ghi chú (không bắt buộc)"
+      aria-label="Ghi chú khi xử lý"
+      className="field min-w-48 flex-1 text-sm sm:max-w-72"
+    />
   );
+  const more = (list: "conflicts" | "duplicates", total: number) =>
+    total > limits[list] ? (
+      <button type="button" onClick={() => setLimits((l) => ({ ...l, [list]: l[list] + PAGE }))} className="btn-ghost mt-5">
+        Xem thêm {Math.min(PAGE, total - limits[list])} mục
+      </button>
+    ) : null;
+  const heading = (title: ReactNode, total: number) => (
+    <h2 className="border-b border-(--text) pb-2 text-lg font-semibold">
+      {title} <span className="text-sm font-normal tabular-nums text-(--text-secondary)">{total}</span>
+    </h2>
+  );
+
+  /** What one document says, with the button that declares it right. */
+  const side = (c: Conflict, which: "left" | "right") => {
+    const [id, title, text] = which === "left" ? [c.leftSourceId, c.leftTitle, c.leftText] : [c.rightSourceId, c.rightTitle, c.rightText];
+    const right = c.review?.correctSourceId === id;
+    return (
+      <div className={`panel flex flex-col items-start gap-2.5 p-4 ${right ? "outline-2 outline-(--success)" : ""}`}>
+        {document(id, title)}
+        <button type="button" onClick={() => openConflictSide(c, which)} title="Mở chỗ ghi điều này" className="quote text-left">
+          {text}
+        </button>
+        {c.status === "open" && c.leftSourceId !== c.rightSourceId ? (
+          <button type="button" disabled={busyKey === c.key} onClick={() => review("conflict", c.key, "resolve", id)} className="btn-ghost mt-auto">
+            Bản này đúng
+          </button>
+        ) : right ? (
+          <p className="mt-auto flex items-center gap-1.5 font-semibold text-(--success)">
+            <Check size={17} /> Bản đúng
+          </p>
+        ) : null}
+      </div>
+    );
+  };
 
   return (
     <div className="flex h-full min-h-0">
       <div className="min-w-0 flex-1 overflow-y-auto">
-        <div className="mx-auto max-w-360 space-y-5 px-4 py-7 sm:px-7 lg:px-10 lg:py-10">
-          {role === "admin" ? <AdminTabs /> : null}
-          <header>
-            <h1 className="text-2xl font-semibold tracking-tight">Chất lượng dữ liệu</h1>
-            <p className="mt-1 text-sm text-(--muted)">
-              Mâu thuẫn và tài liệu gần trùng lặp do hệ thống phát hiện. Xác nhận bản đúng để câu trả lời dùng giá trị đó,
-              hoặc bỏ qua cảnh báo sai để nó không xuất hiện nữa. Bấm vào một bên hoặc một tài liệu trên đồ thị để xem đoạn nguồn.
-              {role === "manager" ? " Bạn thấy các mục mà cả hai tài liệu đều thuộc phạm vi phòng ban của bạn." : ""}
+        <div className="page-pad">
+          <header className="max-w-[72ch]">
+            <h1 className="display-title text-[28px] sm:text-4xl">Đối chiếu văn bản</h1>
+            <p className="mt-2 text-(--text-secondary)">
+              Những chỗ hai văn bản ghi khác nhau, và những văn bản gần trùng nhau. Khi bạn chọn bản đúng, câu trả lời sẽ dùng
+              theo bản đó.
+              {role === "manager" ? " Bạn thấy những mục mà cả hai văn bản đều thuộc phạm vi của bạn." : ""}
             </p>
           </header>
 
-          {/* Filters */}
-          <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
-            <div className="flex flex-wrap items-center gap-2">
-              <div role="tablist" aria-label="Trạng thái" className="flex flex-wrap gap-1 rounded-xl border border-(--line) bg-(--bg-elev) p-1">
-                {STATUS_TABS.map((tab) => (
-                  <button
-                    key={tab.value}
-                    role="tab"
-                    aria-selected={status === tab.value}
-                    onClick={() => setStatus(tab.value)}
-                    className={`rounded-lg px-3 py-1.5 text-sm transition ${
-                      status === tab.value ? "bg-(--accent) font-semibold text-(--accent-fg)" : "text-(--muted) hover:bg-(--hover-bg)"
-                    }`}
-                  >
-                    {tab.label} <span className="opacity-75">{count(tab.value)}</span>
-                  </button>
-                ))}
-              </div>
-              <button
-                type="button"
-                onClick={() => setOnlyReported((v) => !v)}
-                aria-pressed={onlyReported}
-                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-sm transition ${
-                  onlyReported ? "border-(--warning) bg-(--warning-light) font-semibold text-(--warning)" : "border-(--line) bg-(--bg-elev) text-(--muted) hover:bg-(--hover-bg)"
-                }`}
-              >
-                <Flag size={14} /> Nhân viên báo cáo <span className="opacity-75">{data?.counts.reported ?? 0}</span>
-              </button>
+          <div className="mt-7 flex flex-wrap items-end justify-between gap-x-6 gap-y-2 border-b-2 border-(--text)">
+            <div role="tablist" aria-label="Tình trạng" className="flex gap-6 overflow-x-auto">
+              {STATUS_TABS.map((tab) => (
+                <button
+                  key={tab.value}
+                  type="button"
+                  role="tab"
+                  aria-selected={status === tab.value}
+                  onClick={() => setStatus(tab.value)}
+                  className="tab whitespace-nowrap"
+                >
+                  {tab.label} <span className="font-normal tabular-nums">{count(tab.value)}</span>
+                </button>
+              ))}
             </div>
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <select
-                aria-label="Loại vấn đề"
-                value={kind}
-                onChange={(e) => setKind(e.target.value as typeof kind)}
-                className="rounded-lg border border-(--line) bg-(--input-bg) px-3 py-2 text-sm"
-              >
-                <option value="all">Mâu thuẫn và trùng lặp</option>
-                <option value="conflict">Chỉ mâu thuẫn</option>
-                <option value="duplicate">Chỉ trùng lặp</option>
-              </select>
-              <label className="relative">
-                <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-(--muted)" />
-                <input
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Tìm tài liệu, chủ thể, giá trị…"
-                  aria-label="Tìm trong danh sách"
-                  className="w-full rounded-lg border border-(--line) bg-(--input-bg) py-2 pl-9 pr-8 text-sm sm:w-64"
-                />
-                {query ? (
-                  <button type="button" onClick={() => setQuery("")} className="absolute right-2 top-1/2 -translate-y-1/2 text-(--muted)" title="Xoá tìm kiếm">
-                    <X size={14} />
-                  </button>
-                ) : null}
-              </label>
-              <button
-                type="button"
-                onClick={() => setOpenItems(allOpen ? new Set() : new Set(allKeys))}
-                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-(--line) bg-(--bg-elev) px-3 py-2 text-sm text-(--muted) hover:bg-(--hover-bg)"
-              >
-                {allOpen ? <ChevronsDownUp size={15} /> : <ChevronsUpDown size={15} />}
-                {allOpen ? "Thu gọn tất cả" : "Mở rộng tất cả"}
-              </button>
-            </div>
+            <label className="relative w-full pb-2 sm:w-72">
+              <Search size={16} className="pointer-events-none absolute left-3 top-3 text-(--text-tertiary)" />
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setOnlyKey("");
+                }}
+                placeholder="Tìm văn bản, nội dung, giá trị"
+                aria-label="Tìm trong danh sách"
+                className="field pl-9 text-sm"
+              />
+            </label>
           </div>
 
+          <div className="flex flex-wrap items-center gap-2 py-4">
+            {(
+              [
+                ["all", "Tất cả"],
+                ["conflict", "Ghi khác nhau"],
+                ["duplicate", "Gần trùng nhau"],
+              ] as const
+            ).map(([value, label]) => (
+              <button key={value} type="button" aria-pressed={kind === value} onClick={() => setKind(value)} className="unit-tag min-h-9">
+                {label}
+              </button>
+            ))}
+            <button type="button" onClick={() => setOnlyReported((v) => !v)} aria-pressed={onlyReported} className="unit-tag min-h-9">
+              <Flag size={14} /> Nhân viên báo sai <b>{data?.counts.reported ?? 0}</b>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowGraph(!showGraph);
+                setSelectedNode(null);
+              }}
+              aria-pressed={showGraph}
+              className="unit-tag min-h-9 sm:ml-auto"
+            >
+              <Network size={15} /> Xem trên đồ thị
+            </button>
+          </div>
+
+          {onlyKey ? (
+            <p className="mb-4 border-l-4 border-(--accent) bg-(--accent-light) px-4 py-2.5">
+              Đang xem một mục bạn mở từ văn bản.{" "}
+              <button type="button" onClick={() => setOnlyKey("")} className="font-semibold text-(--accent) hover:underline">
+                Xem tất cả
+              </button>
+            </p>
+          ) : null}
           {error ? (
-            <p role="alert" className="rounded-xl border border-(--danger)/40 bg-(--danger-light) p-3 text-sm text-(--danger)">
+            <p role="alert" className="mb-4 border-2 border-(--danger) bg-(--danger-light) px-4 py-3">
               {error}
             </p>
           ) : null}
 
-          {/* Overall graph */}
-          <section className="overflow-hidden rounded-2xl border border-(--line) bg-(--bg-elev)">
-            <SectionHeader
-              title="Đồ thị quan hệ"
-              subtitle="Tài liệu —giá trị→ chủ đề ←giá trị— tài liệu: hai cạnh đỏ vào cùng chủ đề là một mâu thuẫn. Nét đứt vàng: trùng lặp."
-              open={sections.graph}
-              onToggle={() => setSections((s) => ({ ...s, graph: !s.graph }))}
-              icon={<Network size={18} className="shrink-0 text-(--accent)" />}
-            />
-            {sections.graph ? (
-              <div className="border-t border-(--line) p-3 sm:p-4">
-                {selectedNode ? (
-                  <button
-                    type="button"
-                    onClick={() => setSelectedNode(null)}
-                    className="mb-2 inline-flex items-center gap-1.5 rounded-full bg-(--accent-light) px-3 py-1 text-xs font-medium text-(--accent)"
-                  >
-                    Đang lọc theo: {graph.nodes.find((n) => n.id === selectedNode)?.label ?? "nút đã chọn"} <X size={13} />
-                  </button>
-                ) : null}
-                {data ? (
-                  <ForceGraph
-                    nodes={graph.nodes}
-                    edges={graph.edges}
-                    kinds={KINDS}
-                    height={540}
-                    selectedNodeId={selectedNode}
-                    onNodeClick={onGraphNode}
-                    onEdgeClick={onGraphEdge}
-                    onBackgroundClick={() => setSelectedNode(null)}
-                    emptyText="Không có vấn đề nào phù hợp bộ lọc."
-                  />
-                ) : (
-                  <div className="h-[540px] animate-pulse rounded-xl bg-(--hover-bg)" />
-                )}
-              </div>
-            ) : null}
-          </section>
-
-          {/* Conflicts */}
-          {kind !== "duplicate" ? (
-            <section className="overflow-hidden rounded-2xl border border-(--line) bg-(--bg-elev)">
-              <SectionHeader
-                title={`Mâu thuẫn thông tin (${conflicts.length})`}
-                open={sections.conflicts}
-                onToggle={() => setSections((s) => ({ ...s, conflicts: !s.conflicts }))}
-                icon={<AlertTriangle size={18} className="shrink-0 text-(--danger)" />}
-              />
-              {sections.conflicts ? (
-                conflicts.length === 0 ? (
-                  <p className="border-t border-(--line) px-4 py-6 text-sm text-(--muted) sm:px-6">Không có mâu thuẫn nào phù hợp bộ lọc.</p>
-                ) : (
-                  <ul className="divide-y divide-(--line) border-t border-(--line)">
-                    {conflicts.map((c) => {
-                      const sameDoc = c.leftSourceId === c.rightSourceId;
-                      const busy = busyKey === c.key;
-                      const expanded = openItems.has(c.key);
-                      const topic = topics[c.key];
-                      return (
-                        <li key={c.key} className="text-sm">
-                          <button
-                            type="button"
-                            onClick={() => toggleItem(c.key)}
-                            aria-expanded={expanded}
-                            className="flex w-full items-center gap-2 px-4 py-3 text-left hover:bg-(--hover-bg)/50 sm:px-6"
-                          >
-                            <ChevronDown size={16} className={`shrink-0 text-(--muted) transition-transform ${expanded ? "" : "-rotate-90"}`} />
-                            <span className="min-w-0 flex-1 truncate">
-                              <span className="font-medium">{c.subject && c.attribute ? `${c.subject} · ${c.attribute}` : "Mâu thuẫn trong cùng tài liệu"}</span>
-                              <span className="text-(--muted)"> — “{c.leftText}” ⟷ “{c.rightText}”</span>
-                            </span>
-                            {c.reports.length ? (
-                              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-(--warning-light) px-2 py-0.5 text-xs font-medium text-(--warning)">
-                                <Flag size={11} /> {c.reports.length}
-                              </span>
-                            ) : null}
-                            <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${STATUS_BADGE[c.status].className}`}>
-                              {STATUS_BADGE[c.status].label}
-                            </span>
-                          </button>
-                          {expanded ? (
-                            <div className="space-y-3 px-4 pb-4 sm:px-6 sm:pl-12">
-                              <div className="grid gap-2 sm:grid-cols-2">
-                                {sideBox({ id: c.leftSourceId, title: c.leftTitle, text: c.leftText }, c.review?.correctSourceId === c.leftSourceId, () => openConflictSide(c, "left"))}
-                                {sideBox({ id: c.rightSourceId, title: c.rightTitle, text: c.rightText }, c.review?.correctSourceId === c.rightSourceId, () => openConflictSide(c, "right"))}
-                              </div>
-                              {c.reason ? <p className="text-xs text-(--muted)">{c.reason}</p> : null}
-                              <Reports reports={c.reports} />
-                              {c.review ? <ReviewLine review={c.review} conflict={c} /> : null}
-                              <div className="flex flex-wrap items-center gap-2">
-                                {c.status === "open" ? (
-                                  <>
-                                    {!sameDoc ? (
-                                      <>
-                                        <button disabled={busy} onClick={() => review("conflict", c.key, "resolve", c.leftSourceId)} className="rounded-lg border border-(--success)/50 px-2.5 py-1.5 text-xs font-medium text-(--success) hover:bg-(--success-light) disabled:opacity-50" title={c.leftTitle}>
-                                          Bên A đúng
-                                        </button>
-                                        <button disabled={busy} onClick={() => review("conflict", c.key, "resolve", c.rightSourceId)} className="rounded-lg border border-(--success)/50 px-2.5 py-1.5 text-xs font-medium text-(--success) hover:bg-(--success-light) disabled:opacity-50" title={c.rightTitle}>
-                                          Bên B đúng
-                                        </button>
-                                      </>
-                                    ) : null}
-                                    <button disabled={busy} onClick={() => review("conflict", c.key, "resolve")} className="rounded-lg border border-(--line) px-2.5 py-1.5 text-xs font-medium hover:bg-(--hover-bg) disabled:opacity-50">
-                                      Đã xử lý
-                                    </button>
-                                    <button disabled={busy} onClick={() => review("conflict", c.key, "dismiss")} className="rounded-lg border border-(--line) px-2.5 py-1.5 text-xs font-medium text-(--muted) hover:bg-(--hover-bg) disabled:opacity-50">
-                                      Không phải mâu thuẫn
-                                    </button>
-                                    <input
-                                      value={notes[c.key] ?? ""}
-                                      onChange={(e) => setNotes((n) => ({ ...n, [c.key]: e.target.value }))}
-                                      placeholder="Ghi chú (tuỳ chọn)"
-                                      aria-label="Ghi chú khi xử lý"
-                                      className="min-w-0 flex-1 rounded-lg border border-(--line) bg-(--input-bg) px-2.5 py-1.5 text-xs sm:max-w-56"
-                                    />
-                                  </>
-                                ) : (
-                                  <button disabled={busy} onClick={() => review("conflict", c.key, "reopen")} className="inline-flex items-center gap-1 rounded-lg border border-(--line) px-2.5 py-1.5 text-xs font-medium hover:bg-(--hover-bg) disabled:opacity-50">
-                                    <RotateCcw size={13} /> Mở lại
-                                  </button>
-                                )}
-                                {c.subject && c.attribute ? (
-                                  <button
-                                    onClick={() => {
-                                      toggleDetail(c.key, "graph");
-                                      void loadTopic(c);
-                                    }}
-                                    className="ml-auto inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-(--accent) hover:bg-(--accent-light)"
-                                    aria-expanded={detail[c.key] === "graph"}
-                                  >
-                                    <Network size={13} /> {detail[c.key] === "graph" ? "Ẩn đồ thị" : "Đồ thị tri thức"}
-                                  </button>
-                                ) : null}
-                              </div>
-                              {detail[c.key] === "graph" ? (
-                                <div>
-                                  <p className="mb-2 text-xs text-(--muted)">
-                                    Mọi tài liệu có dữ kiện về “{c.subject} · {c.attribute}” trong đồ thị tri thức; nhãn cạnh là giá trị tài liệu đó nêu.
-                                    Bấm vào một tài liệu để xem đoạn nguồn.
-                                  </p>
-                                  {typeof topic === "string" ? (
-                                    <p className="text-sm text-(--danger)">{topic}</p>
-                                  ) : topic ? (
-                                    <TopicGraph
-                                      conflict={c}
-                                      facts={topic}
-                                      onOpen={(fact) => {
-                                        const refs: SourceRef[] = topic
-                                          .filter((f, i) => topic.findIndex((x) => x.sourceId === f.sourceId) === i)
-                                          .map((f) => ({ key: `${c.key}|${f.sourceId}`, label: short(f.value, 16), sourceId: f.sourceId, chunkId: f.chunkId, title: f.title }));
-                                        setPanel({ refs, active: refs.find((r) => r.sourceId === fact.sourceId) ?? refs[0], mark: "Đoạn nêu giá trị" });
-                                      }}
-                                    />
-                                  ) : (
-                                    <div className="h-72 animate-pulse rounded-xl bg-(--hover-bg)" />
-                                  )}
-                                </div>
-                              ) : null}
-                            </div>
-                          ) : null}
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )
+          {showGraph ? (
+            <section aria-label="Đồ thị các chỗ khác nhau" className="mb-8">
+              <p className="mb-3 max-w-[80ch] text-sm text-(--text-secondary)">
+                Hai văn bản cùng nối vào một điểm đỏ là ghi khác nhau ở chỗ đó. Nét đứt nối hai văn bản gần trùng. Bấm vào một
+                điểm để lọc danh sách bên dưới.
+              </p>
+              {data ? (
+                <ForceGraph
+                  nodes={graph.nodes}
+                  edges={graph.edges}
+                  kinds={graph.kinds}
+                  height={560}
+                  selectedNodeId={selectedNode}
+                  onNodeClick={onGraphNode}
+                  onEdgeClick={onGraphEdge}
+                  onBackgroundClick={() => setSelectedNode(null)}
+                  emptyText="Không có mục nào khớp."
+                />
+              ) : (
+                <div className="skeleton h-[560px]" />
+              )}
+              {selectedNode ? (
+                <button type="button" onClick={() => setSelectedNode(null)} className="unit-tag mt-3 min-h-9">
+                  Đang lọc: {graph.nodes.find((n) => n.id === selectedNode)?.title} <X size={15} />
+                </button>
               ) : null}
             </section>
           ) : null}
 
-          {/* Duplicates */}
-          {kind !== "conflict" ? (
-            <section className="overflow-hidden rounded-2xl border border-(--line) bg-(--bg-elev)">
-              <SectionHeader
-                title={`Tài liệu gần trùng lặp (${duplicates.length})`}
-                subtitle="Cùng nội dung và cùng số liệu (embedding ≥ 92%, ≥ 80% từ chung)."
-                open={sections.duplicates}
-                onToggle={() => setSections((s) => ({ ...s, duplicates: !s.duplicates }))}
-                icon={<Copy size={18} className="shrink-0 text-(--warning)" />}
-              />
-              {sections.duplicates ? (
-                duplicates.length === 0 ? (
-                  <p className="border-t border-(--line) px-4 py-6 text-sm text-(--muted) sm:px-6">Không có cặp trùng lặp nào phù hợp bộ lọc.</p>
-                ) : (
-                  <ul className="divide-y divide-(--line) border-t border-(--line)">
-                    {duplicates.map((d) => {
-                      const busy = busyKey === d.key;
-                      const expanded = openItems.has(d.key);
-                      const list = pairs[d.key];
-                      return (
-                        <li key={d.key} className="text-sm">
+          {!data && !error ? (
+            <div aria-busy="true" className="space-y-6 pt-4">
+              {[0, 1, 2].map((i) => (
+                <div key={i} className="skeleton h-40" />
+              ))}
+            </div>
+          ) : null}
+          {data && !conflicts.length && !duplicates.length ? (
+            <p className="py-10 text-(--text-secondary)">
+              {status === "open" && !query && !onlyReported && !onlyKey && !selectedNode ? "Không còn mục nào chờ xử lý." : "Không có mục nào khớp."}
+            </p>
+          ) : null}
+
+          {conflicts.length ? (
+            <section aria-label="Ghi khác nhau">
+              {heading("Ghi khác nhau", conflicts.length)}
+              <ul>
+                {conflicts.slice(0, limits.conflicts).map((c) => {
+                  const busy = busyKey === c.key;
+                  const topic = topics[c.key];
+                  return (
+                    <li key={c.key} className="space-y-3 border-b border-(--border) py-5">
+                      <h3 className="font-semibold">{topicOf(c)}</h3>
+                      <Versus sign="≠" left={side(c, "left")} right={side(c, "right")} />
+                      {c.reason ? <p className="max-w-[90ch] text-sm text-(--text-secondary)">{c.reason}</p> : null}
+                      <Reports reports={c.reports} />
+                      {c.review ? <ReviewLine review={c.review} /> : null}
+                      <div className="flex flex-wrap items-center gap-2">
+                        {c.status === "open" ? (
+                          <>
+                            <button type="button" disabled={busy} onClick={() => review("conflict", c.key, "dismiss")} className="btn-ghost">
+                              Không phải mâu thuẫn
+                            </button>
+                            <button type="button" disabled={busy} onClick={() => review("conflict", c.key, "resolve")} className="btn-ghost">
+                              Đã sửa văn bản
+                            </button>
+                            {note(c.key)}
+                          </>
+                        ) : (
+                          <button type="button" disabled={busy} onClick={() => review("conflict", c.key, "reopen")} className="btn-ghost">
+                            <RotateCcw size={15} /> Mở lại
+                          </button>
+                        )}
+                        {c.subject && c.attribute ? (
                           <button
                             type="button"
-                            onClick={() => toggleItem(d.key)}
-                            aria-expanded={expanded}
-                            className="flex w-full items-center gap-2 px-4 py-3 text-left hover:bg-(--hover-bg)/50 sm:px-6"
+                            onClick={() => {
+                              toggleDetail(c.key, "graph");
+                              void loadTopic(c);
+                            }}
+                            aria-expanded={detail[c.key] === "graph"}
+                            className="text-sm text-(--accent) hover:underline sm:ml-auto"
                           >
-                            <ChevronDown size={16} className={`shrink-0 text-(--muted) transition-transform ${expanded ? "" : "-rotate-90"}`} />
-                            <span className="min-w-0 flex-1 truncate">
-                              <span className="font-medium">{d.leftTitle}</span>
-                              <span className="text-(--muted)"> ↔ </span>
-                              <span className="font-medium">{d.rightTitle}</span>
-                            </span>
-                            {d.reports.length ? (
-                              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-(--warning-light) px-2 py-0.5 text-xs font-medium text-(--warning)">
-                                <Flag size={11} /> {d.reports.length}
-                              </span>
-                            ) : null}
-                            <span className="hidden shrink-0 rounded-full bg-(--warning-light) px-2.5 py-0.5 text-xs font-medium text-(--warning) sm:inline">
-                              {(d.similarity * 100).toFixed(1)}% · {d.chunkPairs} cặp đoạn
-                            </span>
-                            <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${STATUS_BADGE[d.status].className}`}>
-                              {STATUS_BADGE[d.status].label}
-                            </span>
+                            {detail[c.key] === "graph" ? "Ẩn đồ thị" : "Các văn bản khác ghi thế nào?"}
                           </button>
-                          {expanded ? (
-                            <div className="space-y-3 px-4 pb-4 sm:px-6 sm:pl-12">
-                              <div className="grid gap-2 sm:grid-cols-2">
-                                {sideBox({ id: d.leftSourceId, title: d.leftTitle, text: "Bên A" }, false, () => void openDuplicateSide(d, "left"))}
-                                {sideBox({ id: d.rightSourceId, title: d.rightTitle, text: "Bên B" }, false, () => void openDuplicateSide(d, "right"))}
-                              </div>
-                              <Reports reports={d.reports} />
-                              {d.review ? <ReviewLine review={d.review} /> : null}
-                              <div className="flex flex-wrap items-center gap-2">
-                                {d.status === "open" ? (
-                                  <>
-                                    <button disabled={busy} onClick={() => review("duplicate", d.key, "resolve")} className="rounded-lg border border-(--line) px-2.5 py-1.5 text-xs font-medium hover:bg-(--hover-bg) disabled:opacity-50">
-                                      Đã xử lý
-                                    </button>
-                                    <button disabled={busy} onClick={() => review("duplicate", d.key, "dismiss")} className="rounded-lg border border-(--line) px-2.5 py-1.5 text-xs font-medium text-(--muted) hover:bg-(--hover-bg) disabled:opacity-50">
-                                      Giữ cả hai
-                                    </button>
-                                    {[
-                                      { id: d.leftSourceId, title: d.leftTitle, label: "Xoá bên A" },
-                                      { id: d.rightSourceId, title: d.rightTitle, label: "Xoá bên B" },
-                                    ].map((side) => (
-                                      <button key={side.id} disabled={busy} onClick={() => deleteDocument(side.id, side.title, d.key)} title={side.title} className="inline-flex items-center gap-1 rounded-lg border border-(--danger)/40 px-2.5 py-1.5 text-xs font-medium text-(--danger) hover:bg-(--danger-light) disabled:opacity-50">
-                                        <Trash2 size={13} /> {side.label}
-                                      </button>
-                                    ))}
-                                    <input
-                                      value={notes[d.key] ?? ""}
-                                      onChange={(e) => setNotes((n) => ({ ...n, [d.key]: e.target.value }))}
-                                      placeholder="Ghi chú (tuỳ chọn)"
-                                      aria-label="Ghi chú khi xử lý"
-                                      className="min-w-0 flex-1 rounded-lg border border-(--line) bg-(--input-bg) px-2.5 py-1.5 text-xs sm:max-w-56"
-                                    />
-                                  </>
-                                ) : (
-                                  <button disabled={busy} onClick={() => review("duplicate", d.key, "reopen")} className="inline-flex items-center gap-1 rounded-lg border border-(--line) px-2.5 py-1.5 text-xs font-medium hover:bg-(--hover-bg) disabled:opacity-50">
-                                    <RotateCcw size={13} /> Mở lại
-                                  </button>
-                                )}
-                                <button
-                                  onClick={() => {
-                                    toggleDetail(d.key, "compare");
-                                    void loadPairs(d);
-                                  }}
-                                  className="ml-auto inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-(--accent) hover:bg-(--accent-light)"
-                                  aria-expanded={detail[d.key] === "compare"}
-                                >
-                                  <GitCompare size={13} /> {detail[d.key] === "compare" ? "Ẩn so sánh" : "So sánh nội dung"}
-                                </button>
-                              </div>
-                              {detail[d.key] === "compare" ? (
-                                typeof list === "string" ? (
-                                  <p className="text-sm text-(--danger)">{list}</p>
-                                ) : list ? (
-                                  <div className="space-y-2">
-                                    {list.map((p, i) => (
-                                      <div key={i} className="grid gap-2 rounded-xl border border-(--line) bg-(--bg) p-3 sm:grid-cols-2">
-                                        <p className="col-span-full text-xs font-medium text-(--warning)">Cặp {i + 1} · giống {(p.similarity * 100).toFixed(1)}%</p>
-                                        <p className="max-h-40 overflow-auto whitespace-pre-wrap text-xs leading-5">{p.left.content}</p>
-                                        <p className="max-h-40 overflow-auto whitespace-pre-wrap text-xs leading-5">{p.right.content}</p>
-                                      </div>
-                                    ))}
-                                  </div>
-                                ) : (
-                                  <div className="h-24 animate-pulse rounded-lg bg-(--hover-bg)" />
-                                )
-                              ) : null}
-                            </div>
-                          ) : null}
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )
-              ) : null}
+                        ) : null}
+                      </div>
+                      {detail[c.key] === "graph" ? (
+                        typeof topic === "string" ? (
+                          <p className="text-(--danger)">{topic}</p>
+                        ) : topic ? (
+                          <TopicGraph
+                            conflict={c}
+                            facts={topic}
+                            departmentOf={departmentOf}
+                            onOpen={(fact) => {
+                              const refs: SourceRef[] = topic
+                                .filter((f, i) => topic.findIndex((x) => x.sourceId === f.sourceId) === i)
+                                .map((f) => ({ key: `${c.key}|${f.sourceId}`, label: "", sourceId: f.sourceId, chunkId: f.chunkId, title: f.title, quoted: f.value }));
+                              setPanel({ refs, active: refs.find((r) => r.sourceId === fact.sourceId) ?? refs[0], mark: "Chỗ ghi giá trị" });
+                            }}
+                          />
+                        ) : (
+                          <div className="skeleton h-72" />
+                        )
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ul>
+              {more("conflicts", conflicts.length)}
+            </section>
+          ) : null}
+
+          {duplicates.length ? (
+            <section aria-label="Gần trùng nhau" className={conflicts.length ? "mt-12" : ""}>
+              {heading("Gần trùng nhau", duplicates.length)}
+              <ul>
+                {duplicates.slice(0, limits.duplicates).map((d) => {
+                  const busy = busyKey === d.key;
+                  const list = pairs[d.key];
+                  const sides = [
+                    { id: d.leftSourceId, title: d.leftTitle, which: "left" as const },
+                    { id: d.rightSourceId, title: d.rightTitle, which: "right" as const },
+                  ];
+                  const [left, right] = sides.map(({ id, title, which }) => (
+                    <div key={which} className="panel flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3">
+                      <button type="button" onClick={() => openDuplicate(d, which)} title="Mở văn bản" className="text-left hover:text-(--accent)">
+                        {document(id, title)}
+                      </button>
+                      {d.status === "open" ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => deleteDocument(id, title, d.key)}
+                          className="inline-flex items-center gap-1.5 text-sm text-(--danger) hover:underline disabled:opacity-50"
+                        >
+                          <Trash2 size={15} /> Xóa bản này
+                        </button>
+                      ) : null}
+                    </div>
+                  ));
+                  return (
+                    <li key={d.key} className="space-y-3 border-b border-(--border) py-5">
+                      <Versus sign="≈" left={left} right={right} />
+                      <Reports reports={d.reports} />
+                      {d.review ? <ReviewLine review={d.review} /> : null}
+                      <div className="flex flex-wrap items-center gap-2">
+                        {d.status === "open" ? (
+                          <>
+                            <button type="button" disabled={busy} onClick={() => review("duplicate", d.key, "dismiss")} className="btn-ghost">
+                              Giữ cả hai
+                            </button>
+                            <button type="button" disabled={busy} onClick={() => review("duplicate", d.key, "resolve")} className="btn-ghost">
+                              Đã xử lý
+                            </button>
+                            {note(d.key)}
+                          </>
+                        ) : (
+                          <button type="button" disabled={busy} onClick={() => review("duplicate", d.key, "reopen")} className="btn-ghost">
+                            <RotateCcw size={15} /> Mở lại
+                          </button>
+                        )}
+                        <span className="text-sm text-(--text-secondary) sm:ml-auto">
+                          Giống {(d.similarity * 100).toFixed(0)}% ở {d.chunkPairs} mục.{" "}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              toggleDetail(d.key, "compare");
+                              void loadPairs(d);
+                            }}
+                            aria-expanded={detail[d.key] === "compare"}
+                            className="text-(--accent) hover:underline"
+                          >
+                            {detail[d.key] === "compare" ? "Ẩn so sánh" : "Khác nhau chỗ nào?"}
+                          </button>
+                        </span>
+                      </div>
+                      {detail[d.key] === "compare" ? (
+                        typeof list === "string" ? (
+                          <p className="text-(--danger)">{list}</p>
+                        ) : list ? (
+                          <PairList pairs={list} />
+                        ) : (
+                          <div className="skeleton h-40" />
+                        )
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ul>
+              {more("duplicates", duplicates.length)}
             </section>
           ) : null}
 
           {role !== "admin" ? (
-            <p className="text-xs text-(--muted)">
-              Cần quyền quản trị để xoá tài liệu của người khác. <Link href="/documents" className="text-(--accent) hover:underline">Về danh sách tài liệu</Link>
+            <p className="mt-8 text-sm text-(--text-secondary)">
+              Chỉ quản trị viên xóa được văn bản do người khác tải lên.{" "}
+              <Link href="/documents" className="text-(--accent) hover:underline">
+                Về trang Tài liệu
+              </Link>
             </p>
           ) : null}
         </div>
@@ -875,64 +702,90 @@ export default function QualityClient({ role, initialQuery = "" }: { role: strin
         <SourcePanel
           refs={panel.refs}
           active={panel.active}
-          onSelectRef={(ref) => setPanel((p) => (p ? { ...p, active: ref } : p))}
+          departmentOf={departmentOf}
+          onSelectRef={(ref) => setPanel((p) => (p ? { ...p, active: ref, mark: ref.quoted ? `Chỗ ghi “${ref.quoted.split("\n")[0]}”` : p.mark } : p))}
           onClose={() => setPanel(null)}
-          markText={(ref) => `${panel.mark} [${ref.label}]`}
-          markedFilterLabel="Chỉ đoạn liên quan"
+          markText={() => panel.mark}
+          markedFilterLabel="Chỉ mục liên quan"
         />
       ) : null}
     </div>
   );
 }
 
-/** One conflict in the knowledge graph: topic in the centre, each document's value on its edge. */
+/** Passages of two near-identical documents next to each other; what only one of them says is highlighted. */
+function PairList({ pairs }: { pairs: ChunkPair[] }) {
+  return (
+    <div className="space-y-3 bg-(--surface) p-3 sm:p-5">
+      {pairs.map(({ left, right, similarity }, i) => (
+        <div key={i} className="grid gap-3 md:grid-cols-2">
+          {(
+            [
+              [left.content, right.content],
+              [right.content, left.content],
+            ] as const
+          ).map(([content, other], j) => (
+            <div key={j} className="sheet max-h-72 overflow-y-auto px-5 py-4 text-[15.5px] leading-relaxed">
+              <Passage blocks={markBlocks(blocksOf(content), (text) => ownSentences(text, blocksOf(other).map((block) => block.text).join(" ")))} />
+            </div>
+          ))}
+          <p className="text-sm text-(--text-secondary) md:col-span-2">
+            Mục {i + 1}, giống {(similarity * 100).toFixed(1)}%. Phần tô vàng chỉ có ở một bản.
+          </p>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** One contradiction in the knowledge graph: the topic, and what each document says about it. */
 function TopicGraph({
   conflict,
   facts,
+  departmentOf,
   onOpen,
 }: {
   conflict: Conflict;
   facts: TopicFact[];
+  departmentOf: (sourceId: string) => string | null | undefined;
   onOpen: (fact: TopicFact) => void;
 }) {
-  const { nodes, edges } = useMemo(() => {
-    const center = "topic";
-    const ns: ForceNode[] = [
-      { id: center, label: conflict.subject ?? "Chủ đề", kind: "topic", weight: 3, title: `${conflict.subject} · ${conflict.attribute}` },
-    ];
-    const es: ForceEdge[] = [];
-    const seen = new Set<string>();
+  const fileColour = useFileColour();
+  const { nodes, edges, kinds } = useMemo(() => {
+    const topic = topicOf(conflict);
+    const nodes: ForceNode[] = [{ id: "topic", label: topic, kind: "topic", weight: 3, title: topic }];
+    const edges: ForceEdge[] = [];
+    const kinds: Record<string, NodeKind> = { topic: { label: "Nội dung", color: "var(--danger)" } };
     for (const f of facts) {
-      if (seen.has(f.sourceId)) continue;
-      seen.add(f.sourceId);
+      if (nodes.some((node) => node.id === f.sourceId)) continue;
       const involved = f.sourceId === conflict.leftSourceId || f.sourceId === conflict.rightSourceId;
-      ns.push({ id: f.sourceId, label: short(f.title, 40), kind: involved ? "conflict" : "document", weight: involved ? 2 : 1, title: `${f.title}: ${f.value}` });
-      es.push({
+      const kind = involved ? "conflict" : "document";
+      kinds[kind] ??= { label: involved ? "Hai bản đang đối chiếu" : "Văn bản khác", color: fileColour(departmentOf(f.sourceId)), shape: "file" };
+      nodes.push({ id: f.sourceId, label: inTwoLines(f.title), kind, weight: involved ? 2 : 1, title: `${f.title}: ${f.value}` });
+      edges.push({
         id: `fact|${f.sourceId}`,
         source: f.sourceId,
-        target: center,
+        target: "topic",
         label: f.value,
         tone: involved ? (conflict.review?.correctSourceId === f.sourceId ? "success" : "danger") : "default",
         title: `${f.title}: ${f.value}`,
       });
     }
-    return { nodes: ns, edges: es };
-  }, [conflict, facts]);
-  if (facts.length === 0) return <p className="text-sm text-(--muted)">Đồ thị tri thức chưa có dữ kiện cho chủ đề này.</p>;
+    return { nodes, edges, kinds };
+  }, [conflict, facts, departmentOf, fileColour]);
+  if (!facts.length) return <p className="text-(--text-secondary)">Đồ thị chưa có số liệu nào về nội dung này.</p>;
+  const open = (sourceId: string) => {
+    const fact = facts.find((f) => f.sourceId === sourceId);
+    if (fact) onOpen(fact);
+  };
   return (
     <ForceGraph
       nodes={nodes}
       edges={edges}
-      kinds={TOPIC_KINDS}
+      kinds={kinds}
       height={380}
-      onNodeClick={(node) => {
-        const fact = facts.find((f) => f.sourceId === node.id);
-        if (fact) onOpen(fact);
-      }}
-      onEdgeClick={(edge) => {
-        const fact = facts.find((f) => `fact|${f.sourceId}` === edge.id);
-        if (fact) onOpen(fact);
-      }}
+      onNodeClick={(node) => open(node.id)}
+      onEdgeClick={(edge) => open(edge.source)}
     />
   );
 }

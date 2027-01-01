@@ -13,7 +13,7 @@ import { communitiesView, documentsView, documentView, entitiesView } from "@/li
  */
 export async function GET(request: Request) {
   const session = await auth();
-  if (!session?.user?.id) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  if (!session?.user?.id) return NextResponse.json({ error: "Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại." }, { status: 401 });
   const params = new URL(request.url).searchParams;
   const view = params.get("view") ?? "communities";
   const allowed = await listAccessibleSourceIds(session.user);

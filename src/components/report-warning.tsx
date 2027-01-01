@@ -29,8 +29,8 @@ export function ReportWarning({
 
   if (canReview) {
     return (
-      <Link href={`/admin/quality?q=${encodeURIComponent(itemKey)}`} className="text-xs font-medium text-(--accent) hover:underline">
-        Xử lý trong Chất lượng dữ liệu
+      <Link href={`/admin/quality?q=${encodeURIComponent(itemKey)}`} className="text-sm text-(--accent) hover:underline">
+        Xử lý ở trang Đối chiếu văn bản
       </Link>
     );
   }
@@ -67,10 +67,9 @@ export function ReportWarning({
 
   if (reported) {
     return (
-      <p className="text-xs text-(--muted)">
-        <Flag size={12} className="mr-1 inline text-(--warning)" />
-        Bạn đã báo cáo cảnh báo này, đang chờ quản lý xem xét ·{" "}
-        <button type="button" disabled={busy} onClick={withdraw} className="font-medium text-(--accent) hover:underline">
+      <p className="text-sm text-(--text-secondary)">
+        Bạn đã báo cảnh báo này sai, đang chờ quản lý xem.{" "}
+        <button type="button" disabled={busy} onClick={withdraw} className="text-(--accent) hover:underline">
           Rút lại
         </button>
       </p>
@@ -78,7 +77,7 @@ export function ReportWarning({
   }
 
   return open ? (
-    <div className="mt-1 space-y-1.5">
+    <div className="mt-2 basis-full space-y-2">
       <textarea
         value={message}
         onChange={(e) => setMessage(e.target.value)}
@@ -86,26 +85,26 @@ export function ReportWarning({
         maxLength={1000}
         placeholder="Vì sao cảnh báo này sai? (không bắt buộc) Ví dụ: hai văn bản áp dụng cho hai chi nhánh khác nhau."
         aria-label="Lý do báo cáo"
-        className="w-full rounded-lg border border-(--line) bg-(--input-bg) px-2.5 py-1.5 text-xs"
+        className="field max-w-2xl text-sm"
       />
-      {error ? <p className="text-xs text-(--danger)">{error}</p> : null}
+      {error ? <p className="text-sm text-(--danger)">{error}</p> : null}
       <div className="flex gap-2">
         <button
           type="button"
           disabled={busy}
           onClick={send}
-          className="inline-flex items-center gap-1 rounded-lg bg-(--accent) px-2.5 py-1 text-xs font-semibold text-(--accent-fg) disabled:opacity-50"
+          className="btn-primary"
         >
-          {busy ? <LoaderCircle size={12} className="animate-spin" /> : <Flag size={12} />} Gửi báo cáo
+          {busy ? <LoaderCircle size={15} className="animate-spin" /> : null} Gửi
         </button>
-        <button type="button" onClick={() => setOpen(false)} className="rounded-lg px-2.5 py-1 text-xs text-(--muted) hover:bg-(--hover-bg)">
-          Huỷ
+        <button type="button" onClick={() => setOpen(false)} className="btn-ghost">
+          Hủy
         </button>
       </div>
     </div>
   ) : (
-    <button type="button" onClick={() => setOpen(true)} className="inline-flex items-center gap-1 text-xs font-medium text-(--muted) hover:text-(--accent)">
-      <Flag size={12} /> Báo cáo cảnh báo sai
+    <button type="button" onClick={() => setOpen(true)} className="inline-flex items-center gap-1.5 text-sm text-(--accent) hover:underline">
+      <Flag size={14} /> Báo cảnh báo này sai
     </button>
   );
 }

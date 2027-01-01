@@ -44,7 +44,7 @@ const FILE_KINDS: Record<string, { mimeType: string; check: (buffer: Buffer) => 
 export async function GET() {
   const session = await auth();
   if (!session?.user?.id) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return NextResponse.json({ error: "Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại." }, { status: 401 });
   }
 
   const [rows, departmentRows, graph] = await Promise.all([
@@ -59,6 +59,7 @@ export async function GET() {
         chunkCount: sources.chunkCount,
         errorMessage: sources.errorMessage,
         createdAt: sources.createdAt,
+        departmentId: sources.departmentId,
         departmentName: departments.name,
         uploaderId: users.id,
         uploaderName: users.name,
@@ -121,7 +122,7 @@ export async function POST(request: Request) {
   const started = performance.now();
   const session = await auth();
   if (!session?.user?.id) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return NextResponse.json({ error: "Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại." }, { status: 401 });
   }
   if (session.user.role === "guest") {
     return NextResponse.json(
@@ -138,7 +139,7 @@ export async function POST(request: Request) {
     .map((s) => s.trim());
 
   if (!(file instanceof File)) {
-    return NextResponse.json({ error: "Missing file" }, { status: 400 });
+    return NextResponse.json({ error: "Bạn chưa chọn tệp." }, { status: 400 });
   }
 
   // The departments that will read the document. Checked before the file is stored.

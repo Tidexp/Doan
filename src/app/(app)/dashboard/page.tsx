@@ -1,78 +1,55 @@
 import Link from "next/link";
-import {
-  AlertCircle,
-  ArrowRight,
-  CheckCircle2,
-  FileText,
-  LoaderCircle,
-  MessageSquare,
-  Upload,
-} from "lucide-react";
-import { desc, eq, inArray, sql } from "drizzle-orm";
+import { count, desc, eq, inArray } from "drizzle-orm";
+import { AskForm } from "@/components/ask-form";
+import { DocTitle } from "@/components/doc-title";
+import { Shelf } from "@/components/shelf";
 import { requireSession } from "@/lib/auth/guards";
 import { listAccessibleSourceIds } from "@/lib/auth/permissions";
 import { db } from "@/lib/db";
-import { processingLogs, sources } from "@/lib/db/schema";
+import { conversations, departments, processingLogs, sources, users } from "@/lib/db/schema";
+import { shelve, suggestQuestions } from "@/lib/library";
+import { listConflicts, listDuplicatePairs, within } from "@/lib/quality";
 
-const statuses = [
-  { key: "processing", label: "Đang vào sổ", icon: LoaderCircle },
-  { key: "completed", label: "Sẵn sàng đọc", icon: CheckCircle2 },
-  { key: "failed", label: "Kẹt lại", icon: AlertCircle },
-] as const;
+const day = (date: Date) => date.toLocaleDateString("vi-VN", { day: "2-digit", month: "2-digit", year: "numeric" });
 
-const statusLabels: Record<string, string> = {
-  queued: "Trong hàng đợi",
-  processing: "Đang xử lý",
-  vector_ready: "Đang tạo chỉ mục",
-  graph_ready: "Đang hoàn tất",
-  completed: "Sẵn sàng",
-  failed: "Thất bại",
-};
-
-function statusStyle(status: string) {
-  if (status === "completed") {
-    return "bg-(--success-light) text-(--success)";
-  }
-  if (status === "failed") {
-    return "bg-(--danger-light) text-(--danger)";
-  }
-  if (["queued", "processing"].includes(status)) {
-    return "bg-(--warning-light) text-(--warning)";
-  }
-  return "bg-(--info-light) text-(--info)";
-}
-
-export default async function DashboardPage() {
+export default async function HomePage() {
   const session = await requireSession();
+  const { id: userId, role } = session.user;
+  const isAdmin = role === "admin";
+  const reviews = isAdmin || role === "manager";
   const sourceIds = await listAccessibleSourceIds(session.user);
+  const accessible = new Set(sourceIds);
+  const scope = isAdmin ? undefined : sourceIds;
 
-  const [statusRows, recentSources, recentLogs] = sourceIds.length
-    ? await Promise.all([
-        db
-          .select({
-            status: sources.status,
-            count: sql<number>`count(*)::int`,
-          })
-          .from(sources)
-          .where(inArray(sources.id, sourceIds))
-          .groupBy(sources.status),
-        db
+  const [documents, questions, logs, conflicts, duplicates, [pending]] = await Promise.all([
+    sourceIds.length
+      ? db
           .select({
             id: sources.id,
             title: sources.title,
             status: sources.status,
-            createdAt: sources.createdAt,
-            chunkCount: sources.chunkCount,
+            departmentId: sources.departmentId,
+            departmentName: departments.name,
+            updatedAt: sources.updatedAt,
           })
           .from(sources)
+          .leftJoin(departments, eq(departments.id, sources.departmentId))
           .where(inArray(sources.id, sourceIds))
           .orderBy(desc(sources.updatedAt))
-          .limit(6),
-        db
+      : [],
+    db
+      .select({ id: conversations.id, title: conversations.title, createdAt: conversations.createdAt })
+      .from(conversations)
+      .where(eq(conversations.userId, userId))
+      .orderBy(desc(conversations.createdAt))
+      .limit(5),
+    reviews && sourceIds.length
+      ? db
           .select({
             id: processingLogs.id,
             sourceId: sources.id,
             title: sources.title,
+            departmentId: sources.departmentId,
             step: processingLogs.step,
             durationMs: processingLogs.durationMs,
             ok: processingLogs.ok,
@@ -82,228 +59,170 @@ export default async function DashboardPage() {
           .innerJoin(sources, eq(processingLogs.sourceId, sources.id))
           .where(inArray(sources.id, sourceIds))
           .orderBy(desc(processingLogs.createdAt))
-          .limit(8),
-      ])
-    : [[], [], []];
+          .limit(12)
+      : [],
+    reviews ? listConflicts(scope, 500, ["open"]) : [],
+    reviews ? listDuplicatePairs(scope, 500, ["open"]) : [],
+    isAdmin
+      ? db.select({ total: count() }).from(users).where(eq(users.approvalStatus, "pending"))
+      : [{ total: 0 }],
+  ]);
 
-  const counts = new Map(statusRows.map((row) => [row.status, row.count]));
-  const total = statusRows.reduce((sum, row) => sum + row.count, 0);
-  const active =
-    (counts.get("queued") ?? 0) +
-    (counts.get("processing") ?? 0) +
-    (counts.get("vector_ready") ?? 0) +
-    (counts.get("graph_ready") ?? 0);
-  const failed = counts.get("failed") ?? 0;
-  const completed = counts.get("completed") ?? 0;
+  const ready = documents.filter((doc) => doc.status === "completed");
+  const failed = documents.filter((doc) => doc.status === "failed").length;
+  const processing = documents.length - ready.length - failed;
+  const visible = <T extends { leftSourceId: string; rightSourceId: string }>(items: T[]) =>
+    items.filter((item) => within(accessible, item)).length;
 
-  const percent = (value: number) => (total ? Math.round((value / total) * 100) : 0);
-  const tiles = [
-    {
-      label: "Tổng tài liệu",
-      value: total,
-      note: `${completed} sẵn sàng hỏi đáp`,
-      icon: FileText,
-      tone: "bg-(--accent-light) text-(--accent)",
-    },
-    {
-      label: statuses[0].label,
-      value: active,
-      note: active ? "Worker đang chạy" : "Không có việc chờ",
-      icon: LoaderCircle,
-      tone: "bg-(--warning-light) text-(--warning)",
-    },
-    {
-      label: statuses[1].label,
-      value: completed,
-      note: `${percent(completed)}% kho tài liệu`,
-      icon: CheckCircle2,
-      tone: "bg-(--success-light) text-(--success)",
-    },
-    {
-      label: statuses[2].label,
-      value: failed,
-      note: failed ? "Cần kiểm tra lại" : "Không có lỗi",
-      icon: AlertCircle,
-      tone: "bg-(--danger-light) text-(--danger)",
-    },
-  ];
-
-  const hour = new Date().getHours();
-  const greeting =
-    hour < 12 ? "Chào buổi sáng" : hour < 18 ? "Chào buổi chiều" : "Chào buổi tối";
+  const tasks = [
+    { count: pending?.total ?? 0, label: "tài khoản chờ duyệt", href: "/admin" },
+    { count: visible(conflicts), label: "chỗ mâu thuẫn chờ đối chiếu", href: "/admin/quality" },
+    { count: visible(duplicates), label: "cặp văn bản gần trùng nhau", href: "/admin/quality" },
+    { count: failed, label: "tài liệu xử lý lỗi", href: "/documents?status=failed" },
+    { count: processing, label: "tài liệu đang xử lý", href: "/documents?status=active" },
+  ].filter((task) => task.count > 0);
 
   return (
-    <div className="page-pad space-y-6">
-      {/* Hero */}
-      <section className="flex flex-wrap items-end justify-between gap-6">
-        <div>
-          <p className="text-sm text-(--text-secondary)">{greeting},</p>
-          <h1 className="display-title mt-1 text-3xl sm:text-4xl">
-            {session.user.name ?? "bạn"}
-          </h1>
-          <p className="mt-2 max-w-xl text-sm leading-6 text-(--text-secondary)">
-            Tình trạng kho tri thức của bạn hôm nay.
-          </p>
-        </div>
-        <div className="flex gap-2">
-          <Link href="/chat" className="btn-ghost">
-            <MessageSquare size={16} /> Hỏi đáp
-          </Link>
-          <Link href="/documents" className="btn-primary">
-            <Upload size={16} /> Thêm tài liệu
-          </Link>
-        </div>
-      </section>
+    <div className="page-pad">
+      <div className="grid gap-x-14 gap-y-12 lg:grid-cols-[minmax(0,1.75fr)_minmax(0,1fr)]">
+        <div className="min-w-0">
+          <h1 className="display-title mb-5 text-[28px] sm:text-4xl">Bạn cần tra quy định nào?</h1>
+          <AskForm documents={ready.length} suggestions={suggestQuestions(ready.map((doc) => doc.title))} />
 
-      {/* Stat tiles */}
-      <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        {tiles.map((tile) => {
-          const Icon = tile.icon;
-          return (
-            <div key={tile.label} className="panel p-4 sm:p-5">
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-xs font-medium text-(--text-secondary)">{tile.label}</p>
-                <span className={`rounded-lg p-1.5 ${tile.tone}`}>
-                  <Icon size={15} />
-                </span>
-              </div>
-              <p className="stat-num mt-3">{tile.value}</p>
-              <p className="mt-1.5 text-xs text-(--text-tertiary)">{tile.note}</p>
-            </div>
-          );
-        })}
-      </section>
-
-      {/* Pipeline bar */}
-      {total > 0 && (
-        <section className="panel p-4 sm:p-5">
-          <div className="mb-3 flex items-center justify-between text-xs">
-            <span className="font-medium text-(--text-secondary)">Tiến độ xử lý</span>
-            <span className="font-mono text-(--text-tertiary)">
-              {percent(completed)}% hoàn tất
-            </span>
-          </div>
-          <div className="flex h-2.5 overflow-hidden rounded-full bg-(--hover-bg)">
-            <div className="bg-(--success)" style={{ width: `${percent(completed)}%` }} />
-            <div className="bg-(--warning)" style={{ width: `${percent(active)}%` }} />
-            <div className="bg-(--danger)" style={{ width: `${percent(failed)}%` }} />
-          </div>
-          <div className="mt-3 flex flex-wrap gap-4 text-xs text-(--text-secondary)">
-            <Legend color="bg-(--success)" label={`Sẵn sàng · ${completed}`} />
-            <Legend color="bg-(--warning)" label={`Đang xử lý · ${active}`} />
-            <Legend color="bg-(--danger)" label={`Thất bại · ${failed}`} />
-          </div>
-          {failed > 0 && (
-            <Link
-              href="/documents"
-              className="mt-4 flex items-center justify-between gap-3 rounded-lg bg-(--danger-light) px-3 py-2 text-sm text-(--danger)"
-            >
-              {failed} tài liệu bị kẹt. Mở danh sách để xem lỗi.
-              <ArrowRight size={16} />
-            </Link>
-          )}
-        </section>
-      )}
-
-      <div className="grid gap-6 lg:grid-cols-5">
-        <section className="panel overflow-hidden lg:col-span-3">
-          <div className="flex items-center justify-between border-b border-(--border) px-5 py-3.5">
-            <h2 className="font-semibold">Tài liệu gần đây</h2>
-            <Link
-              href="/documents"
-              className="flex items-center gap-1 text-xs font-medium text-(--accent) hover:underline"
-            >
-              Tất cả <ArrowRight size={13} />
-            </Link>
-          </div>
-          {recentSources.length ? (
-            <ul className="divide-y divide-(--border)">
-              {recentSources.map((source) => (
-                <li key={source.id}>
-                  <Link
-                    href={`/documents/${source.id}`}
-                    className="flex items-center gap-3 px-5 py-3 transition hover:bg-(--hover-bg)"
-                  >
-                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-(--accent-light) text-(--accent)">
-                      <FileText size={16} />
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm font-medium">{source.title}</span>
-                      <span className="text-xs text-(--text-tertiary)">
-                        {source.chunkCount ?? 0} đoạn ·{" "}
-                        {new Date(source.createdAt).toLocaleDateString("vi-VN")}
-                      </span>
-                    </span>
-                    <span
-                      className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${statusStyle(source.status)}`}
-                    >
-                      {statusLabels[source.status] ?? source.status}
-                    </span>
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <div className="px-5 py-12 text-center">
-              <FileText className="mx-auto text-(--text-tertiary)" size={28} />
-              <p className="mt-2 text-sm text-(--text-secondary)">Chưa có tài liệu nào.</p>
-              <Link href="/documents" className="btn-primary mt-4">
-                Tải lên tài liệu đầu tiên
+          <section className="mt-12" aria-labelledby="shelf-title">
+            <div className="mb-1 flex flex-wrap items-baseline justify-between gap-x-4">
+              <h2 id="shelf-title" className="text-lg font-semibold">
+                Kệ hồ sơ
+              </h2>
+              <Link href="/documents" className="text-sm text-(--accent) hover:underline">
+                Mở toàn bộ {documents.length} văn bản
               </Link>
             </div>
-          )}
-        </section>
-
-        <section className="panel overflow-hidden lg:col-span-2">
-          <div className="border-b border-(--border) px-5 py-3.5">
-            <h2 className="font-semibold">Nhật ký xử lý</h2>
-          </div>
-          {recentLogs.length ? (
-            <ol className="space-y-0.5 p-3">
-              {recentLogs.map((log) => (
-                <li key={log.id}>
-                  <Link
-                    href={`/documents/${log.sourceId}`}
-                    className="flex items-start gap-3 rounded-lg px-2 py-2 transition hover:bg-(--hover-bg)"
-                  >
-                    <span className={`mt-0.5 ${log.ok ? "text-(--success)" : "text-(--danger)"}`}>
-                      {log.ok ? <CheckCircle2 size={16} /> : <AlertCircle size={16} />}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-medium">{log.title}</p>
-                      <p className="text-xs text-(--text-tertiary)">
-                        {log.step} · {log.durationMs} ms
-                      </p>
-                    </div>
-                    <time
-                      className="shrink-0 font-mono text-[11px] text-(--text-tertiary)"
-                      dateTime={log.createdAt.toISOString()}
-                    >
-                      {new Date(log.createdAt).toLocaleTimeString("vi-VN", {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}
-                    </time>
+            {documents.length ? (
+              <Shelf files={shelve(documents).files} />
+            ) : (
+              <p className="border-y border-(--border) py-8 text-(--text-secondary)">
+                Chưa có văn bản nào bạn được xem.{" "}
+                {role === "guest" ? null : (
+                  <Link href="/documents" className="text-(--accent) underline underline-offset-4">
+                    Tải lên văn bản đầu tiên
                   </Link>
-                </li>
-              ))}
-            </ol>
-          ) : (
-            <p className="px-5 py-12 text-center text-sm text-(--text-secondary)">
-              Chưa có hoạt động.
-            </p>
-          )}
-        </section>
-      </div>
-    </div>
-  );
-}
+                )}
+              </p>
+            )}
+          </section>
+        </div>
 
-function Legend({ color, label }: { color: string; label: string }) {
-  return (
-    <span className="flex items-center gap-1.5">
-      <span className={`h-2 w-2 rounded-full ${color}`} />
-      {label}
-    </span>
+        <div className="min-w-0 space-y-10">
+          {reviews ? (
+            <section aria-labelledby="tasks-title">
+              <h2 id="tasks-title" className="border-b-2 border-(--text) pb-2 text-lg font-semibold">
+                Việc chờ xử lý
+              </h2>
+              {tasks.length ? (
+                <ul>
+                  {tasks.map((task) => (
+                    <li key={task.label} className="border-b border-(--border)">
+                      <Link href={task.href} className="flex items-baseline gap-3 py-2.5 hover:text-(--accent)">
+                        <strong className="w-9 text-right text-xl font-semibold tabular-nums">{task.count}</strong>
+                        {task.label}
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="py-3 text-(--text-secondary)">Không có việc nào đang chờ.</p>
+              )}
+            </section>
+          ) : null}
+
+          <section aria-labelledby="questions-title">
+            <h2 id="questions-title" className="border-b-2 border-(--text) pb-2 text-lg font-semibold">
+              Câu bạn đã hỏi
+            </h2>
+            {questions.length ? (
+              <ul>
+                {questions.map((question) => (
+                  <li key={question.id} className="border-b border-(--border)">
+                    <Link href={`/chat?conversation=${question.id}`} className="flex gap-4 py-2.5 hover:text-(--accent)">
+                      <span className="line-clamp-2 min-w-0 flex-1">{question.title}</span>
+                      <time dateTime={question.createdAt.toISOString()} className="shrink-0 text-sm tabular-nums leading-6 text-(--text-tertiary)">
+                        {day(question.createdAt).slice(0, 5)}
+                      </time>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="py-3 text-(--text-secondary)">Chưa có câu hỏi nào. Câu trả lời sẽ được giữ lại ở đây để bạn xem lại.</p>
+            )}
+          </section>
+        </div>
+      </div>
+
+      {documents.length ? (
+        <section className="mt-14" aria-labelledby="recent-title">
+          <h2 id="recent-title" className="mb-3 text-lg font-semibold">
+            Văn bản mới cập nhật
+          </h2>
+          <table className="register">
+            <thead>
+              <tr>
+                <th>Văn bản</th>
+                <th className="hidden sm:table-cell">Phòng ban</th>
+                <th className="w-32">Ngày</th>
+              </tr>
+            </thead>
+            <tbody>
+              {documents.slice(0, 6).map((doc) => (
+                <tr key={doc.id}>
+                  <td>
+                    <Link href={`/documents/${doc.id}`} className="hover:text-(--accent)">
+                      <DocTitle title={doc.title} departmentId={doc.departmentId} />
+                    </Link>
+                  </td>
+                  <td className="hidden sm:table-cell">{doc.departmentName ?? "Chưa phân loại"}</td>
+                  <td className="tabular-nums">{day(doc.updatedAt)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      ) : null}
+
+      {logs.length ? (
+        <details className="mt-10">
+          <summary className="w-fit text-sm text-(--text-secondary) hover:text-(--text)">Nhật ký xử lý tài liệu</summary>
+          <table className="register mt-3 text-sm">
+            <thead>
+              <tr>
+                <th>Tài liệu</th>
+                <th>Bước</th>
+                <th>Kết quả</th>
+                <th className="hidden sm:table-cell">Lúc</th>
+              </tr>
+            </thead>
+            <tbody>
+              {logs.map((log) => (
+                <tr key={log.id}>
+                  <td>
+                    <Link href={`/documents/${log.sourceId}`} className="hover:text-(--accent)">
+                      <DocTitle title={log.title} departmentId={log.departmentId} />
+                    </Link>
+                  </td>
+                  <td>{log.step}</td>
+                  <td className={log.ok ? "tabular-nums" : "text-(--danger)"}>
+                    {log.ok ? `${(log.durationMs / 1000).toLocaleString("vi-VN", { maximumFractionDigits: 1 })} giây` : "Lỗi"}
+                  </td>
+                  <td className="hidden tabular-nums sm:table-cell">
+                    {log.createdAt.toLocaleString("vi-VN", { dateStyle: "short", timeStyle: "short" })}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </details>
+      ) : null}
+    </div>
   );
 }

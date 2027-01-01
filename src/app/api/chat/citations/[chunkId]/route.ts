@@ -12,12 +12,12 @@ export async function GET(
 ) {
   const session = await auth();
   if (!session?.user?.id) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return NextResponse.json({ error: "Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại." }, { status: 401 });
   }
 
   const { chunkId } = await context.params;
   if (!z.string().uuid().safeParse(chunkId).success) {
-    return NextResponse.json({ error: "Invalid chunk ID" }, { status: 400 });
+    return NextResponse.json({ error: "Không tìm thấy đoạn văn bản này." }, { status: 400 });
   }
 
   const [chunk] = await db
@@ -35,7 +35,7 @@ export async function GET(
 
   if (!chunk || !(await canAccessSource(session.user, chunk.sourceId))) {
     return NextResponse.json(
-      { error: "Context not found or unavailable" },
+      { error: "Đoạn này không còn, hoặc bạn không có quyền xem." },
       { status: 404 },
     );
   }

@@ -1,37 +1,23 @@
-export default function DocumentDetailLoading() {
+export default function DocumentLoading() {
   return (
-    <div
-      aria-busy="true"
-      aria-label="Đang tải chi tiết tài liệu"
-      className="mx-auto max-w-5xl space-y-8 px-4 py-7 sm:px-7 lg:px-10 lg:py-10"
-    >
-      <div className="space-y-3">
-        <div className="h-9 w-2/3 skeleton rounded" />
-        <div className="h-4 w-56 skeleton rounded" />
-      </div>
-      <section>
-        <div className="mb-3 h-5 w-40 skeleton rounded" />
-        <div className="overflow-hidden rounded-xl border border-[var(--line)] bg-[var(--bg-elev)]">
-          {Array.from({ length: 4 }, (_, index) => (
-            <div
-              key={index}
-              className="flex justify-between border-b border-[var(--line)] px-4 py-3 last:border-0"
-            >
-              <div className="h-4 w-44 skeleton rounded" />
-              <div className="h-4 w-14 skeleton rounded" />
-            </div>
+    <div aria-busy="true" aria-label="Đang mở văn bản" className="page-pad">
+      <div className="skeleton h-4 w-20" />
+      <div className="skeleton mt-4 h-9 w-2/3 max-w-xl" />
+      <div className="skeleton mt-3 h-4 w-56" />
+      <div className="mt-12 grid gap-8 lg:grid-cols-[17rem_minmax(0,1fr)]">
+        <div className="hidden space-y-3 border-t-2 border-(--text) pt-4 lg:block">
+          {Array.from({ length: 9 }, (_, i) => (
+            <div key={i} className="skeleton h-6" />
           ))}
         </div>
-      </section>
-      <section className="space-y-3">
-        <div className="h-5 w-24 skeleton rounded" />
-        {Array.from({ length: 4 }, (_, index) => (
-          <div
-            key={index}
-            className="h-28 skeleton rounded-xl border border-[var(--line)] bg-[var(--bg-elev)]"
-          />
-        ))}
-      </section>
+        <div className="bg-(--surface) px-2 py-4 sm:p-8">
+          <div className="sheet mx-auto max-w-[50rem] space-y-4 px-5 py-8 sm:px-16 sm:py-14">
+            {Array.from({ length: 12 }, (_, i) => (
+              <div key={i} className="skeleton h-4" style={{ width: `${i % 4 === 3 ? 55 : 100}%` }} />
+            ))}
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

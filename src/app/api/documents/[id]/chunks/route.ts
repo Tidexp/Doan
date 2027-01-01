@@ -14,15 +14,15 @@ export async function GET(
 ) {
   const session = await auth();
   if (!session?.user?.id) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return NextResponse.json({ error: "Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại." }, { status: 401 });
   }
 
   const { id } = await context.params;
   if (!z.string().uuid().safeParse(id).success) {
-    return NextResponse.json({ error: "Invalid document ID" }, { status: 400 });
+    return NextResponse.json({ error: "Không tìm thấy văn bản này." }, { status: 400 });
   }
   if (!(await canAccessSource(session.user, id))) {
-    return NextResponse.json({ error: "Document not found" }, { status: 404 });
+    return NextResponse.json({ error: "Không tìm thấy văn bản này." }, { status: 404 });
   }
 
   const [source] = await db
@@ -31,7 +31,7 @@ export async function GET(
     .where(eq(sources.id, id))
     .limit(1);
   if (!source) {
-    return NextResponse.json({ error: "Document not found" }, { status: 404 });
+    return NextResponse.json({ error: "Không tìm thấy văn bản này." }, { status: 404 });
   }
 
   const rows = await db
@@ -63,7 +63,7 @@ export async function GET(
     (item, position) => (item.metadata.chunkIndex ?? position) === index,
   );
   if (!Number.isInteger(index) || !row) {
-    return NextResponse.json({ error: "Chunk not found" }, { status: 404 });
+    return NextResponse.json({ error: "Không tìm thấy mục này." }, { status: 404 });
   }
 
   return NextResponse.json({

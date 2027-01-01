@@ -16,16 +16,16 @@ export async function PATCH(
 ) {
   const session = await auth();
   if (!session?.user?.id) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return NextResponse.json({ error: "Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại." }, { status: 401 });
   }
 
   const { id } = await context.params;
   if (!z.string().uuid().safeParse(id).success) {
-    return NextResponse.json({ error: "Invalid message ID" }, { status: 400 });
+    return NextResponse.json({ error: "Không tìm thấy câu trả lời này." }, { status: 400 });
   }
   const parsed = feedbackSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
-    return NextResponse.json({ error: "Invalid feedback" }, { status: 400 });
+    return NextResponse.json({ error: "Đánh giá không hợp lệ." }, { status: 400 });
   }
 
   const [owned] = await db
@@ -41,7 +41,7 @@ export async function PATCH(
     )
     .limit(1);
   if (!owned) {
-    return NextResponse.json({ error: "Message not found" }, { status: 404 });
+    return NextResponse.json({ error: "Không tìm thấy câu trả lời này." }, { status: 404 });
   }
 
   await db

@@ -1,17 +1,20 @@
 import type { Metadata } from "next";
-import { Be_Vietnam_Pro, Geist_Mono, Literata } from "next/font/google";
+import { Archivo, Geist_Mono, Tinos } from "next/font/google";
 import { AuthSessionProvider } from "@/components/providers";
+import { APPLY_THEME } from "@/lib/theme";
 import "./globals.css";
 
-const ui = Be_Vietnam_Pro({
+const ui = Archivo({
   variable: "--font-ui",
-  subsets: ["latin", "vietnamese"],
-  weight: ["400", "500", "600", "700"],
+  subsets: ["latin", "latin-ext", "vietnamese"],
+  axes: ["wdth"],
 });
 
-const display = Literata({
-  variable: "--font-display",
+/** For the text of documents: the shapes and widths of Times New Roman, which offices write in. */
+const documentText = Tinos({
+  variable: "--font-document",
   subsets: ["latin", "latin-ext", "vietnamese"],
+  weight: ["400", "700"],
 });
 
 const geistMono = Geist_Mono({
@@ -20,8 +23,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Knowledge OS",
-  description: "Hệ thống quản lý tri thức doanh nghiệp",
+  title: { default: "Knowledge OS", template: "%s | Knowledge OS" },
+  description: "Hỏi đáp trên tài liệu nội bộ của công ty, có dẫn nguồn",
 };
 
 export default function RootLayout({
@@ -31,8 +34,12 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="vi" suppressHydrationWarning>
+      <head>
+        {/* Before the first paint, or a dark page flashes white. */}
+        <script dangerouslySetInnerHTML={{ __html: APPLY_THEME }} />
+      </head>
       <body
-        className={`${ui.variable} ${display.variable} ${geistMono.variable} antialiased`}
+        className={`${ui.variable} ${documentText.variable} ${geistMono.variable} antialiased`}
       >
         <AuthSessionProvider>{children}</AuthSessionProvider>
       </body>

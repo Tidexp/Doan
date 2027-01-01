@@ -8,7 +8,7 @@ import { factsForTopic } from "@/lib/graph/queries";
 /** Knowledge-graph view of one conflict: every document's value for that subject + attribute. */
 export async function GET(request: Request) {
   const access = await qualityAccess();
-  if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (!access) return NextResponse.json({ error: "Bạn không có quyền làm việc này." }, { status: 403 });
   const params = new URL(request.url).searchParams;
   const subject = params.get("subject")?.trim();
   const attribute = params.get("attribute")?.trim();

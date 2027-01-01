@@ -9,7 +9,7 @@ import { SEARCHABLE_STATUSES } from "@/lib/rag/retrieve";
 export async function GET() {
   const session = await auth();
   if (!session?.user?.id) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return NextResponse.json({ error: "Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại." }, { status: 401 });
   }
 
   const accessibleSourceIds = await listAccessibleSourceIds(session.user);
@@ -18,7 +18,7 @@ export async function GET() {
   }
 
   const rows = await db
-    .select({ id: sources.id, title: sources.title })
+    .select({ id: sources.id, title: sources.title, departmentId: sources.departmentId })
     .from(sources)
     .where(
       and(

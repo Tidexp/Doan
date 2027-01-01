@@ -1,31 +1,25 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { ReportWarning } from "@/components/report-warning";
-import {
-  AlertCircle,
-  AlertTriangle,
-  CheckCircle2,
-  ChevronDown,
-  ChevronUp,
-  Clock3,
-  Copy,
-  FileText,
-  LoaderCircle,
-  Pencil,
-  RefreshCw,
-  Save,
-  Search,
-  X,
-} from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronUp, LoaderCircle, Pencil, RefreshCw, Search, X } from "lucide-react";
 import { useParams } from "next/navigation";
+import { DocTitle, FileMark } from "@/components/doc-title";
+import { Modal } from "@/components/modal";
+import { lineId, Passage, placeId } from "@/components/passage";
+import { useLibrary } from "@/components/use-library";
 import type { GraphState } from "@/lib/graph/document-state";
+import { compareQuestion, groupVersions, splitTitle } from "@/lib/library";
+import { blocksOf, markBlocks, searchRanges, type Block, type MarkedBlock } from "@/lib/quotes";
 import { chunkBody } from "@/lib/rag/chunk-text";
+import DocumentLoading from "./loading";
 
 type Detail = {
   source: {
     title: string;
+    departmentId: string | null;
+    createdAt: string;
     status: string;
     pageCount: number | null;
     chunkCount: number | null;
@@ -80,13 +74,65 @@ type Detail = {
 };
 
 const statusLabels: Record<string, string> = {
-  queued: "Trong hàng đợi",
-  processing: "Đang xử lý",
-  vector_ready: "Đang hoàn tất tìm kiếm",
-  graph_ready: "Đang hoàn tất đồ thị",
-  completed: "Hoàn tất",
+  queued: "Chờ xử lý",
+  processing: "Đang đọc văn bản",
+  vector_ready: "Hỏi đáp được, đang dựng đồ thị",
+  graph_ready: "Hỏi đáp được, sắp xong",
+  completed: "Dùng được",
   failed: "Lỗi xử lý",
 };
+
+type Section = { id: string; title: string; blocks: Block[] };
+
+/** The passages of a document in order, with each chapter and heading once. */
+function sectionsOf(chunks: Detail["chunks"], documentTitle?: string): Section[] {
+  /** What the text stands under, from the outside in. */
+  let chapters: string[] = [];
+  let heading = "";
+  return chunks.map((chunk) => {
+    let depth = 0;
+    const blocks = blocksOf(chunk.content, chunk.metadata.heading, documentTitle).filter(({ kind, text }) => {
+      if (kind === "text") return true;
+      const again = text === (kind === "chapter" ? chapters[depth] : heading);
+      if (kind === "heading") {
+        heading = text;
+        chapters = chapters.slice(0, depth);
+        depth = 0;
+      } else {
+        if (!again) [chapters, heading] = [[...chapters.slice(0, depth), text], ""];
+        depth++;
+      }
+      return !again;
+    });
+    return { id: chunk.id, title: blocks.find((block) => block.kind === "heading")?.text ?? "", blocks };
+  });
+}
+
+type Entry = { id: string; chapter: string; title: string; matches: number };
+
+/** The list of contents: every heading, the chapter that begins with it, and how often the search found something there. */
+function contentsOf(sections: Array<{ id: string; blocks: MarkedBlock[] }>, documentTitle?: string) {
+  const entries: Entry[] = [];
+  let chapter = "";
+  let matches = 0;
+  for (const { id, blocks } of sections) {
+    blocks.forEach(({ kind, text, ranges }, i) => {
+      matches += ranges.length;
+      if (kind === "chapter") {
+        chapter = text;
+        return;
+      }
+      if (kind === "heading" || !entries.length) {
+        const title = kind === "heading" && text !== documentTitle ? text : "Phần mở đầu";
+        entries.push({ id: lineId(id, i), chapter, title, matches: 0 });
+        chapter = "";
+      }
+      entries[entries.length - 1].matches += matches;
+      matches = 0;
+    });
+  }
+  return entries;
+}
 
 export default function DocumentDetailPage() {
   const params = useParams<{ id: string }>();
@@ -94,12 +140,8 @@ export default function DocumentDetailPage() {
   const [loadError, setLoadError] = useState("");
   const [contentSearch, setContentSearch] = useState("");
   const [contentMatchIndex, setContentMatchIndex] = useState(0);
-  const contentMatchRefs = useRef<HTMLElement[]>([]);
-  const contentPanelRef = useRef<HTMLElement>(null);
-  const chunkToolbarRef = useRef<HTMLDivElement>(null);
-  const chunkRefs = useRef(new Map<string, HTMLElement>());
-  const chunkTitleRefs = useRef(new Map<string, HTMLElement>());
-  const [activeChunkId, setActiveChunkId] = useState<string>();
+  const contentsRef = useRef<HTMLOListElement>(null);
+  const [reading, setReading] = useState<string>();
   const [editingChunkId, setEditingChunkId] = useState<string>();
   const [chunkEditMode, setChunkEditMode] = useState<"name" | "content">();
   const [chunkDraftHeading, setChunkDraftHeading] = useState("");
@@ -139,7 +181,7 @@ export default function DocumentDetailPage() {
       );
       const result = await response.json();
       if (!response.ok) {
-        throw new Error(result.error ?? "Không thể lưu đoạn nội dung.");
+        throw new Error(result.error ?? "Không lưu được nội dung mục này.");
       }
       setData((current) =>
         current
@@ -156,18 +198,24 @@ export default function DocumentDetailPage() {
         result.warning
           ? ""
           : chunkEditMode === "content"
-            ? "Nội dung đoạn đã được lưu thành công. Thay đổi này áp dụng cho nội dung đã xử lý và dùng trong chat/tìm kiếm; tệp gốc đã tải lên không bị thay đổi."
-            : "Tên đoạn đã được cập nhật thành công.",
+            ? "Đã lưu nội dung. Hỏi đáp và tìm kiếm dùng nội dung mới; tệp gốc đã tải lên không đổi."
+            : "Đã đổi tên mục.",
       );
       setEditingChunkId(undefined);
       setChunkEditMode(undefined);
     } catch (error) {
       setChunkEditError(
-        error instanceof Error ? error.message : "Không thể lưu đoạn nội dung.",
+        error instanceof Error ? error.message : "Không lưu được nội dung mục này.",
       );
     } finally {
       setSavingChunkId(undefined);
     }
+  };
+
+  const closeEditor = () => {
+    setEditingChunkId(undefined);
+    setChunkEditMode(undefined);
+    setChunkEditError("");
   };
 
   const [reloadKey, setReloadKey] = useState(0);
@@ -188,7 +236,7 @@ export default function DocumentDetailPage() {
   const reprocess = async () => {
     if (
       !window.confirm(
-        "Xử lý lại toàn bộ tài liệu? Nội dung sẽ được tách đoạn, tạo vector và trích xuất đồ thị lại bằng model AI hiện tại. Các đoạn đã sửa tay được giữ nguyên.",
+        "Xử lý lại văn bản này? Hệ thống sẽ đọc lại tệp gốc từ đầu. Các mục đã sửa tay được giữ nguyên.",
       )
     ) {
       return;
@@ -327,305 +375,220 @@ export default function DocumentDetailPage() {
     };
   }, [sourceStatus, hasPendingChunkIndex, params.id]);
 
-  const filteredChunks = useMemo(() => {
-    if (!data) return [];
-    const query = contentSearch.trim().toLocaleLowerCase();
-    if (!query) return data.chunks;
-    return data.chunks.filter((chunk) =>
-      chunk.content.toLocaleLowerCase().includes(query),
-    );
-  }, [data, contentSearch]);
-
-  const contentMatchCount = useMemo(() => {
-    const query = contentSearch.trim();
-    if (!query) return 0;
-    const matcher = new RegExp(
-      query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
-      "gi",
-    );
-    return filteredChunks.reduce(
-      (count, chunk) => count + (chunk.content.match(matcher)?.length ?? 0),
-      0,
-    );
-  }, [filteredChunks, contentSearch]);
-
-  const contentMatchPosition = useMemo(
-    () => ({ index: contentMatchIndex, query: contentSearch }),
-    [contentMatchIndex, contentSearch],
+  // The other versions of this document, to switch to or compare with.
+  const { library, departmentOf } = useLibrary();
+  const group = useMemo(
+    () => groupVersions(library).find(({ versions }) => versions.some(({ row }) => row.id === params.id)),
+    [library, params.id],
   );
 
-  useEffect(() => {
-    if (contentMatchCount > 0) {
-      contentMatchRefs.current[contentMatchPosition.index]?.scrollIntoView({
-        block: "center",
-        behavior: "smooth",
-      });
-    }
-  }, [contentMatchCount, contentMatchPosition]);
-
-  const updateActiveChunk = useCallback(() => {
-    const panel = contentPanelRef.current;
-    if (!panel) return;
-    const toolbarBottom =
-      chunkToolbarRef.current?.getBoundingClientRect().bottom ??
-      panel.getBoundingClientRect().top;
-    let activeId: string | undefined;
-    let closestTop = Number.NEGATIVE_INFINITY;
-    for (const chunk of filteredChunks) {
-      const element = chunkRefs.current.get(chunk.id);
-      if (!element) continue;
-      const top = element.getBoundingClientRect().top;
-      if (
-        top <= toolbarBottom + 16 &&
-        element.getBoundingClientRect().bottom > toolbarBottom &&
-        top > closestTop
-      ) {
-        activeId = chunk.id;
-        closestTop = top;
-      }
-    }
-    setActiveChunkId(activeId ?? filteredChunks[0]?.id);
-  }, [filteredChunks]);
-
-  useEffect(() => {
-    updateActiveChunk();
-  }, [updateActiveChunk]);
-
-  function jumpToChunk(chunkId: string) {
-    const panel = contentPanelRef.current;
-    const chunkTitle = chunkTitleRefs.current.get(chunkId);
-    if (!panel || !chunkTitle) return;
-    const toolbarBottom =
-      chunkToolbarRef.current?.getBoundingClientRect().bottom ??
-      panel.getBoundingClientRect().top;
-    const chunkTop = chunkTitle.getBoundingClientRect().top;
-    panel.scrollTo({
-      top: panel.scrollTop + chunkTop - toolbarBottom - 12,
-      behavior: "smooth",
+  const documentTitle = data?.source?.title;
+  const sections = useMemo(() => sectionsOf(data?.chunks ?? [], documentTitle), [data?.chunks, documentTitle]);
+  const query = contentSearch.trim();
+  const { shown, contents, matchCount } = useMemo(() => {
+    let matchCount = 0;
+    const shown = sections.map((section) => {
+      const blocks = markBlocks(section.blocks, (text) => searchRanges(text, query), matchCount);
+      matchCount += blocks.reduce((sum, block) => sum + block.ranges.length, 0);
+      return { ...section, blocks };
     });
-    setActiveChunkId(chunkId);
-  }
+    return { shown, contents: contentsOf(shown, documentTitle), matchCount };
+  }, [sections, query, documentTitle]);
+  /** While searching, only the headings under which something was found. */
+  const listed = query ? contents.filter((entry) => entry.matches) : contents;
+
+  useEffect(() => {
+    if (!matchCount) return;
+    document.getElementById(placeId(contentMatchIndex))?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }, [matchCount, contentMatchIndex, query]);
+
+  // Being read: what stands under the last heading in the upper fifth of the window, or above it.
+  useEffect(() => {
+    const headings = contents.flatMap(({ id }) => document.getElementById(id) ?? []);
+    const observer = new IntersectionObserver(
+      () => {
+        const line = window.innerHeight / 5;
+        setReading((headings.findLast((heading) => heading.getBoundingClientRect().top <= line) ?? headings[0])?.id);
+      },
+      { rootMargin: "0px 0px -80% 0px" },
+    );
+    for (const heading of headings) observer.observe(heading);
+    return () => observer.disconnect();
+  }, [contents]);
+
+  useEffect(() => {
+    const list = contentsRef.current;
+    const entry = list?.querySelector<HTMLElement>("[aria-current]");
+    if (list && entry) list.scrollTo({ top: entry.offsetTop - list.clientHeight / 2 });
+  }, [reading]);
+
+  const jumpTo = (id: string) => {
+    document.getElementById(id)?.scrollIntoView();
+    // The last headings cannot come to the top of the window, where the observer looks.
+    setTimeout(() => setReading(id), 100);
+  };
+  const nextMatch = (step: number) =>
+    setContentMatchIndex((current) => (matchCount ? (current + step + matchCount) % matchCount : 0));
 
   if (loadError) {
     return (
-      <div className="w-full px-4 py-10 sm:px-6 lg:px-8">
-        <p role="alert" className="rounded-xl border border-(--danger)/40 bg-(--danger-light) p-4 text-sm text-(--danger)">
+      <div className="page-pad">
+        <p role="alert" className="border-2 border-(--danger) bg-(--danger-light) p-4">
           {loadError}
         </p>
+        <Link href="/documents" className="btn-ghost mt-4">
+          <ChevronLeft size={16} /> Về trang Tài liệu
+        </Link>
       </div>
     );
   }
 
-  if (!data?.source) {
-    return (
-      <div
-        aria-busy="true"
-        aria-label="Đang tải chi tiết tài liệu"
-        className="w-full space-y-8 px-4 py-7 sm:px-6 lg:px-8 lg:py-10"
-      >
-        <div className="space-y-3">
-          <div className="h-9 w-2/3 skeleton rounded" />
-          <div className="h-4 w-56 skeleton rounded" />
-        </div>
-        <section>
-          <div className="mb-3 h-5 w-40 skeleton rounded" />
-          <div className="overflow-hidden rounded-xl border border-(--line) bg-(--bg-elev)">
-            {Array.from({ length: 4 }, (_, index) => (
-              <div
-                key={index}
-                className="flex justify-between border-b border-(--line) px-4 py-3 last:border-0"
-              >
-                <div className="h-4 w-44 skeleton rounded" />
-                <div className="h-4 w-14 skeleton rounded" />
-              </div>
-            ))}
-          </div>
-        </section>
-        <section className="space-y-3">
-          <div className="h-5 w-24 skeleton rounded" />
-          {Array.from({ length: 4 }, (_, index) => (
-            <div
-              key={index}
-              className="h-28 skeleton rounded-xl border border-(--line) bg-(--bg-elev)"
-            />
-          ))}
-        </section>
-      </div>
-    );
-  }
+  if (!data?.source) return <DocumentLoading />;
+
+  const { source } = data;
+  const { name, unit } = splitTitle(source.title);
+  const processing = !["completed", "failed"].includes(source.status);
+  const comparison = group ? compareQuestion(group) : "";
+  const state = isUpdatingChunkIndex
+    ? "Đang cập nhật phần tìm kiếm"
+    : hasFailedChunkIndex
+      ? "Chưa cập nhật phần tìm kiếm"
+      : source.status !== "completed"
+        ? (statusLabels[source.status] ?? source.status)
+        : "";
+  const failedState = !isUpdatingChunkIndex && (hasFailedChunkIndex || source.status === "failed");
+  const reprocessButton = (
+    <button
+      type="button"
+      onClick={() => void reprocess()}
+      disabled={reprocessing || processing}
+      title="Đọc lại toàn bộ văn bản bằng model AI hiện tại. Các mục đã sửa tay được giữ nguyên."
+      className="btn-ghost"
+    >
+      <RefreshCw size={16} aria-hidden="true" className={reprocessing || processing ? "animate-spin" : ""} />
+      Xử lý lại
+    </button>
+  );
 
   return (
-    <div className="w-full px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
-      <header className="mb-7 overflow-hidden rounded-2xl border border-(--line) bg-(--bg-elev) shadow-sm">
-        <div className="flex items-start gap-4 bg-linear-to-br from-(--accent-light) via-(--bg-elev) to-(--surface) p-5 sm:p-7">
-          <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-(--accent) text-(--accent-fg) shadow-sm">
-            <FileText size={22} />
-          </span>
-          <div className="min-w-0 flex-1">
-            <div className="mb-2 flex flex-wrap items-center gap-2">
-              <span className="rounded-full bg-(--surface-elevated) px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-(--muted) ring-1 ring-(--line)">
-                Tài liệu
+    <div className="page-pad">
+      <Link href="/documents" className="inline-flex items-center gap-1 text-sm text-(--accent) hover:underline">
+        <ChevronLeft size={16} /> Tài liệu
+      </Link>
+
+      <header className="mt-3 flex flex-wrap items-start justify-between gap-x-10 gap-y-5">
+        <div className="min-w-0 max-w-3xl">
+          <h1 className="display-title flex items-start gap-3 text-[26px] sm:text-[32px]">
+            <FileMark departmentId={source.departmentId} className="mt-[0.1em] w-2" />
+            <span className="min-w-0 wrap-break-word">
+              {name}
+              {unit ? <span className="unit-tag ml-3 align-middle tracking-normal">{unit}</span> : null}
+            </span>
+          </h1>
+          <p className="mt-2 text-(--text-secondary)">
+            {[
+              source.pageCount ? `${source.pageCount} trang` : "",
+              `${data.chunks.length} mục`,
+              `tải lên ${new Date(source.createdAt).toLocaleDateString("vi-VN", { day: "2-digit", month: "2-digit", year: "numeric" })}`,
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          </p>
+          <p role="status" aria-live="polite" className={failedState ? "text-(--danger)" : "text-(--warning)"}>
+            {state ? (
+              <span className="mt-1 inline-flex items-center gap-2 font-semibold">
+                {failedState ? null : <LoaderCircle aria-hidden="true" className="animate-spin" size={15} />}
+                {state}
               </span>
-              <span
-                className={`rounded-full px-2.5 py-1 text-[10px] font-semibold ${
-                  hasFailedChunkIndex || data.source.status === "failed"
-                    ? "bg-(--danger-light) text-(--danger)"
-                    : isUpdatingChunkIndex || data.source.status !== "completed"
-                      ? "bg-(--warning-light) text-(--warning)"
-                      : "bg-(--success-light) text-(--success)"
-                }`}
-                role="status"
-                aria-live="polite"
-              >
-                {isUpdatingChunkIndex ||
-                !["completed", "failed"].includes(data.source.status) ? (
-                  <LoaderCircle
-                    aria-hidden="true"
-                    className="mr-1 inline animate-spin"
-                    size={12}
-                  />
-                ) : null}
-                {isUpdatingChunkIndex
-                  ? "Đang cập nhật chỉ mục"
-                  : hasFailedChunkIndex
-                    ? "Chỉ mục chưa cập nhật"
-                    : statusLabels[data.source.status] ?? data.source.status}
-              </span>
-            </div>
-            <h2 className="wrap-break-word text-2xl font-semibold tracking-tight text-(--ink) sm:text-3xl">
-              {data.source.title}
-            </h2>
-            {reprocessError ? (
-              <p role="alert" className="mt-2 text-sm text-(--danger)">
-                {reprocessError}
-              </p>
             ) : null}
-          </div>
-          {data.canEdit ? (
-            <button
-              type="button"
-              onClick={() => void reprocess()}
-              disabled={reprocessing || !["completed", "failed"].includes(data.source.status)}
-              title="Tách đoạn, tạo vector và trích xuất đồ thị lại bằng model AI hiện tại"
-              className="inline-flex shrink-0 items-center gap-2 rounded-xl border border-(--line) bg-(--surface-elevated) px-3 py-2 text-sm font-medium text-(--ink) shadow-sm transition hover:border-(--accent) hover:text-(--accent) disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <RefreshCw
-                size={15}
-                aria-hidden="true"
-                className={reprocessing || !["completed", "failed"].includes(data.source.status) ? "animate-spin" : ""}
-              />
-              <span className="hidden sm:inline">Xử lý lại</span>
-            </button>
+          </p>
+          {group && group.versions.length > 1 ? (
+            <p className="mt-3 flex flex-wrap items-center gap-1.5 text-sm">
+              <span className="mr-1 text-(--text-secondary)">Bản khác:</span>
+              {group.versions
+                .filter(({ row }) => row.id !== params.id)
+                .map(({ unit: other, row }) => (
+                  <Link key={row.id} href={`/documents/${row.id}`} title={row.title} className="unit-tag min-h-8">
+                    {other || "Không ghi"}
+                  </Link>
+                ))}
+              {comparison ? (
+                <Link href={`/chat?q=${encodeURIComponent(comparison)}`} title={comparison} className="mx-1 text-(--accent) hover:underline">
+                  So sánh các bản
+                </Link>
+              ) : null}
+            </p>
           ) : null}
         </div>
-        <div className="grid grid-cols-2 divide-x divide-(--line) border-t border-(--line) bg-(--surface) sm:grid-cols-3">
-          <div className="px-5 py-3.5">
-            <p className="text-[10px] font-semibold uppercase tracking-wide text-(--muted)">
-              Trang
-            </p>
-            <p className="mt-1 text-lg font-semibold">
-              {data.source.pageCount ?? "—"}
-            </p>
-          </div>
-          <div className="px-5 py-3.5">
-            <p className="text-[10px] font-semibold uppercase tracking-wide text-(--muted)">
-              Đoạn nội dung
-            </p>
-            <p className="mt-1 text-lg font-semibold">
-              {data.source.chunkCount ?? data.chunks.length}
-            </p>
-          </div>
-          <div className="col-span-2 border-t border-(--line) px-5 py-3.5 sm:col-span-1 sm:border-l sm:border-t-0">
-            <p className="text-[10px] font-semibold uppercase tracking-wide text-(--muted)">
-              Thời gian xử lý
-            </p>
-            <p className="mt-1 text-sm font-medium">
-              {data.logs[0]
-                ? new Date(data.logs[0].createdAt).toLocaleString("vi-VN", {
-                    dateStyle: "medium",
-                    timeStyle: "short",
-                  })
-                : "Chưa có"}
-            </p>
-          </div>
+        <div className="flex flex-wrap gap-2">
+          {data.canEdit ? reprocessButton : null}
+          <Link href={`/chat?source=${params.id}`} className="btn-primary">
+            Hỏi về văn bản này
+          </Link>
         </div>
       </header>
-      {data.source.errorMessage ? (
-        <p
-          role="alert"
-          className="mb-6 flex items-start gap-2 rounded-xl border border-(--danger)/40 bg-(--danger-light) p-4 text-sm text-(--danger)"
-        >
-          <AlertCircle className="mt-0.5 shrink-0" size={17} />
-          {data.source.errorMessage}
+
+      {reprocessError || source.errorMessage ? (
+        <p role="alert" className="mt-6 border-2 border-(--danger) bg-(--danger-light) px-4 py-3">
+          {reprocessError || source.errorMessage}
         </p>
       ) : null}
-      {data.source.status === "completed" && data.graphState ? (
-        <div
-          role="status"
-          className="mb-6 flex flex-wrap items-center gap-3 rounded-xl border border-(--warning)/40 bg-(--warning-light) p-4 text-sm"
-        >
-          <AlertTriangle className="shrink-0 text-(--warning)" size={17} />
-          <div className="min-w-0 flex-1">
-            <p className="font-medium text-(--text)">
-              {data.graphState === "failed"
-                ? "Đồ thị tri thức của tài liệu này chưa được cập nhật."
-                : "Một phần tài liệu này chưa vào đồ thị tri thức hoặc chưa được kiểm tra mâu thuẫn."}
-            </p>
-            <p className="mt-0.5 text-xs text-(--muted)">
-              Tìm kiếm và hỏi đáp vẫn dùng được, nhưng quan hệ, mâu thuẫn và cộng đồng liên quan có thể thiếu hoặc đã cũ.
-              {data.canEdit ? "" : " Người tải lên hoặc quản trị viên có thể xử lý lại."}
-            </p>
-          </div>
-          {data.canEdit ? (
-            <button
-              type="button"
-              onClick={() => void reprocess()}
-              disabled={reprocessing}
-              className="inline-flex shrink-0 items-center gap-2 rounded-lg border border-(--line) bg-(--surface-elevated) px-3 py-2 text-xs font-medium text-(--ink) transition hover:border-(--accent) hover:text-(--accent) disabled:opacity-50"
-            >
-              <RefreshCw size={14} aria-hidden="true" className={reprocessing ? "animate-spin" : ""} />
-              Xử lý lại
-            </button>
-          ) : null}
+      {source.status === "completed" && data.graphState ? (
+        <div role="status" className="mt-6 border-l-4 border-(--warning) bg-(--warning-light) px-4 py-3">
+          <p className="font-semibold">
+            {data.graphState === "failed"
+              ? "Đồ thị tri thức của tài liệu này chưa được cập nhật."
+              : "Một phần tài liệu này chưa vào đồ thị tri thức hoặc chưa được kiểm tra mâu thuẫn."}
+          </p>
+          <p className="text-sm">
+            Vẫn tìm kiếm và hỏi đáp được, nhưng quan hệ và chỗ mâu thuẫn có thể thiếu hoặc đã cũ.{" "}
+            {data.canEdit ? "Bấm “Xử lý lại” để làm lại." : "Người tải lên hoặc quản trị viên có thể xử lý lại."}
+          </p>
         </div>
       ) : null}
-      {data.conflicts?.length || data.duplicates?.length ? (
-        <section
-          aria-label="Chất lượng dữ liệu"
-          className="mb-6 space-y-3 rounded-xl border border-(--warning)/40 bg-(--warning-light) p-4 text-sm"
-        >
-          {data.conflicts?.map((conflict) => {
-            const otherIsRight = conflict.leftSourceId === params.id;
-            const here = otherIsRight ? conflict.leftText : conflict.rightText;
-            const there = otherIsRight ? conflict.rightText : conflict.leftText;
-            const otherId = otherIsRight ? conflict.rightSourceId : conflict.leftSourceId;
-            const otherTitle = otherIsRight ? conflict.rightTitle : conflict.leftTitle;
-            const sameDoc = conflict.leftSourceId === conflict.rightSourceId;
-            return (
-              <div key={conflict.id} className="flex items-start gap-2">
-                <AlertTriangle size={16} className="mt-0.5 shrink-0 text-(--danger)" />
-                <div className="min-w-0">
-                  <p className="font-medium text-(--text)">
-                    Mâu thuẫn
-                    {conflict.subject && conflict.attribute
-                      ? ` về ${conflict.subject} · ${conflict.attribute}`
-                      : ""}
-                    : “{here}” ⟷ “{there}”
-                    {sameDoc ? " (trong cùng tài liệu)" : ""}
-                  </p>
-                  {!sameDoc && (
-                    <Link href={`/documents/${otherId}`} className="text-xs text-(--muted) hover:text-(--accent)">
-                      so với: {otherTitle}
-                    </Link>
-                  )}
-                  {conflict.reason && <p className="text-xs text-(--muted)">{conflict.reason}</p>}
+
+      {data.conflicts?.length ? (
+        <details open={data.conflicts.length < 3} className="stamp-note mt-6 px-4 py-3">
+          <summary className="font-bold text-(--danger)">
+            {data.conflicts.length} chỗ mâu thuẫn
+            {data.conflicts.some((c) => c.leftSourceId !== c.rightSourceId) ? " với văn bản khác" : " ngay trong văn bản này"}
+          </summary>
+          <ul>
+            {data.conflicts.map((conflict) => {
+              const isLeft = conflict.leftSourceId === params.id;
+              const sameDoc = conflict.leftSourceId === conflict.rightSourceId;
+              const other = isLeft
+                ? { id: conflict.rightSourceId, title: conflict.rightTitle }
+                : { id: conflict.leftSourceId, title: conflict.leftTitle };
+              return (
+                <li key={conflict.id} className="mt-3 border-t border-(--danger)/35 pt-3">
+                  {conflict.subject && conflict.attribute ? (
+                    <p className="font-semibold">
+                      {conflict.subject.charAt(0).toLocaleUpperCase("vi") + conflict.subject.slice(1)}: {conflict.attribute}
+                    </p>
+                  ) : null}
+                  <dl className="mt-1 grid gap-x-4 gap-y-1 sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)]">
+                    <dt className="text-(--text-secondary)">{sameDoc ? "Một chỗ ghi" : "Văn bản này ghi"}</dt>
+                    <dd>“{isLeft ? conflict.leftText : conflict.rightText}”</dd>
+                    <dt>
+                      {sameDoc ? (
+                        <span className="text-(--text-secondary)">Chỗ khác ghi</span>
+                      ) : (
+                        <Link href={`/documents/${other.id}`} className="hover:text-(--accent) hover:underline">
+                          <DocTitle title={other.title} departmentId={departmentOf(other.id)} />
+                        </Link>
+                      )}
+                    </dt>
+                    <dd>“{isLeft ? conflict.rightText : conflict.leftText}”</dd>
+                  </dl>
+                  {conflict.reason ? <p className="mt-1 text-sm text-(--text-secondary)">{conflict.reason}</p> : null}
                   {conflict.status === "resolved" ? (
-                    <p className="text-xs font-medium text-(--success)">
+                    <p className="mt-1 text-sm font-semibold text-(--success)">
                       Đã được xử lý
                       {conflict.review?.correctSourceId
-                        ? ` · giá trị đúng: “${conflict.review.correctSourceId === conflict.leftSourceId ? conflict.leftText : conflict.rightText}”`
+                        ? `, giá trị đúng: “${conflict.review.correctSourceId === conflict.leftSourceId ? conflict.leftText : conflict.rightText}”`
                         : ""}
-                      {conflict.review?.note ? ` · ${conflict.review.note}` : ""}
+                      {conflict.review?.note ? `. ${conflict.review.note}` : ""}
                     </p>
                   ) : (
                     <ReportWarning
@@ -636,30 +599,31 @@ export default function DocumentDetailPage() {
                       onChange={(on) => toggleReport(conflict.key, on)}
                     />
                   )}
-                </div>
-              </div>
-            );
-          })}
-          {data.duplicates?.map((duplicate) => {
-            const otherId =
-              duplicate.leftSourceId === params.id ? duplicate.rightSourceId : duplicate.leftSourceId;
-            const otherTitle =
-              duplicate.leftSourceId === params.id ? duplicate.rightTitle : duplicate.leftTitle;
-            return (
-              <div key={otherId} className="flex flex-wrap items-start gap-2">
-                <Copy size={16} className="mt-0.5 shrink-0 text-(--warning)" />
-                <p className="text-(--text)">
-                  Gần trùng lặp với{" "}
-                  <Link href={`/documents/${otherId}`} className="font-medium hover:text-(--accent)">
-                    {otherTitle}
-                  </Link>{" "}
-                  <span className="text-(--muted)">
-                    ({(duplicate.similarity * 100).toFixed(0)}% · {duplicate.chunkPairs} cặp đoạn)
+                </li>
+              );
+            })}
+          </ul>
+        </details>
+      ) : null}
+      {data.duplicates?.length ? (
+        <section aria-label="Văn bản gần trùng" className="mt-4 border-l-4 border-(--warning) bg-(--warning-light) px-4 py-3">
+          <h2 className="font-semibold">Nội dung gần trùng với văn bản khác</h2>
+          <ul>
+            {data.duplicates.map((duplicate) => {
+              const isLeft = duplicate.leftSourceId === params.id;
+              const other = isLeft
+                ? { id: duplicate.rightSourceId, title: duplicate.rightTitle }
+                : { id: duplicate.leftSourceId, title: duplicate.leftTitle };
+              return (
+                <li key={other.id} className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <Link href={`/documents/${other.id}`} className="hover:text-(--accent) hover:underline">
+                    <DocTitle title={other.title} departmentId={departmentOf(other.id)} />
+                  </Link>
+                  <span className="text-sm text-(--text-secondary)">
+                    giống {(duplicate.similarity * 100).toFixed(0)}% ở {duplicate.chunkPairs} mục
                   </span>
-                </p>
-                <div className="basis-full pl-6">
                   {duplicate.status === "resolved" ? (
-                    <p className="text-xs font-medium text-(--success)">Đã được xử lý</p>
+                    <span className="text-sm font-semibold text-(--success)">Đã được xử lý</span>
                   ) : (
                     <ReportWarning
                       kind="duplicate"
@@ -669,518 +633,236 @@ export default function DocumentDetailPage() {
                       onChange={(on) => toggleReport(duplicate.key, on)}
                     />
                   )}
-                </div>
-              </div>
-            );
-          })}
+                </li>
+              );
+            })}
+          </ul>
         </section>
       ) : null}
-      {chunkEditError ? (
-        <p
-          role="alert"
-          className="mb-4 rounded-xl border border-(--danger)/40 bg-(--danger-light) px-4 py-3 text-sm text-(--danger)"
-        >
-          {chunkEditError}
-        </p>
-      ) : null}
-      <section
-        ref={contentPanelRef}
-        aria-label="Nội dung tài liệu"
-        onScroll={updateActiveChunk}
-        className="mb-8 max-h-[min(72dvh,56rem)] overscroll-contain overflow-y-auto rounded-2xl border border-(--line) bg-(--surface) shadow-sm"
-      >
-      <div
-        ref={chunkToolbarRef}
-        className="sticky top-0 z-10 border-b border-(--line) bg-(--bg-elev)/95 px-4 py-3 backdrop-blur sm:px-5"
-      >
-        <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
-          <div>
-            <h3 className="font-semibold">Nội dung tài liệu</h3>
-            <p className="mt-1 text-xs text-(--muted)" aria-live="polite">
-              {contentSearch.trim()
-                ? `${contentMatchCount} kết quả · ${filteredChunks.length} / ${data.chunks.length} đoạn`
-                : `${data.chunks.length} đoạn nội dung`}
-            </p>
+
+      <div className="mt-8 grid gap-x-8 lg:grid-cols-[17rem_minmax(0,1fr)]">
+        <nav aria-label="Mục lục" className="hidden lg:block">
+          <div className="sticky top-0 flex max-h-dvh flex-col pb-6 pt-3">
+            <h2 className="border-b-2 border-(--text) pb-2 font-semibold">Mục lục</h2>
+            <ol ref={contentsRef} className="relative min-h-0 overflow-y-auto text-sm">
+              {listed.map((entry) => (
+                <li key={entry.id}>
+                  {entry.chapter ? <p className="pb-1 pt-4 font-semibold">{entry.chapter}</p> : null}
+                  <button
+                    type="button"
+                    onClick={() => jumpTo(entry.id)}
+                    aria-current={entry.id === reading ? "true" : undefined}
+                    className={`flex w-full gap-2 border-b border-(--border) px-2 py-1.5 text-left hover:bg-(--hover-bg) ${
+                      entry.id === reading ? "bg-(--accent-light) font-semibold" : ""
+                    }`}
+                  >
+                    <span className="min-w-0 flex-1">{entry.title}</span>
+                    {entry.matches ? <span className="cite self-start">{entry.matches}</span> : null}
+                  </button>
+                </li>
+              ))}
+              {query && !listed.length ? <li className="px-2 py-3 text-(--text-secondary)">Không có mục nào khớp.</li> : null}
+            </ol>
           </div>
-          <div className="flex w-full min-w-0 flex-col gap-2 sm:flex-row xl:w-auto xl:flex-1">
-            <label className="sr-only" htmlFor="chunk-jump">
-              Chọn đoạn nội dung
-            </label>
+        </nav>
+
+        <section aria-label="Nội dung tài liệu" className="min-w-0">
+          <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 bg-(--bg) py-3">
             <select
-              id="chunk-jump"
-              value={activeChunkId ?? ""}
-              onChange={(event) => jumpToChunk(event.target.value)}
-              className="min-h-10 min-w-0 flex-1 rounded-lg border border-(--line) bg-(--surface-elevated) px-3 text-sm text-foreground outline-none focus:border-(--accent) focus:ring-2 focus:ring-(--accent-light)"
+              aria-label="Tới mục"
+              value={reading ?? ""}
+              onChange={(event) => jumpTo(event.target.value)}
+              className="field w-full lg:hidden"
             >
-              {filteredChunks.map((chunk, index) => {
-                const originalIndex =
-                  data.chunks.findIndex((entry) => entry.id === chunk.id) + 1;
-                return (
-                  <option key={chunk.id} value={chunk.id}>
-                    {`Đoạn ${originalIndex}: ${chunk.metadata?.heading || "Nội dung"}`}
-                    {index === 0 && contentSearch.trim()
-                      ? " · khớp tìm kiếm"
-                      : ""}
-                  </option>
-                );
-              })}
+              {listed.map((entry) => (
+                <option key={entry.id} value={entry.id}>
+                  {entry.title}
+                </option>
+              ))}
             </select>
-            <span className="flex min-h-10 items-center justify-center rounded-lg bg-(--accent-light) px-3 text-xs font-semibold text-(--accent)">
-              {activeChunkId
-                ? `Đang xem đoạn ${
-                    data.chunks.findIndex(
-                      (chunk) => chunk.id === activeChunkId,
-                    ) + 1
-                  } / ${data.chunks.length}`
-                : "Không có đoạn"}
-            </span>
-          </div>
-          <div className="w-full min-w-0 xl:max-w-sm xl:flex-1">
-            <div className="relative">
+            <div className="relative min-w-0 flex-1">
               <Search
                 aria-hidden="true"
-                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-(--muted)"
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-(--text-tertiary)"
                 size={17}
               />
               <input
                 type="search"
-                aria-label="Tìm trong nội dung tài liệu"
-                placeholder="Tìm trong nội dung..."
+                aria-label="Tìm trong văn bản này"
+                placeholder="Tìm trong văn bản này"
                 value={contentSearch}
                 onChange={(event) => {
                   setContentSearch(event.target.value);
                   setContentMatchIndex(0);
-                  contentMatchRefs.current = [];
                 }}
                 onKeyDown={(event) => {
                   if (event.key !== "Enter") return;
                   event.preventDefault();
-                  if (!contentMatchCount) return;
-                  setContentMatchIndex((current) =>
-                    event.shiftKey
-                      ? (current - 1 + contentMatchCount) % contentMatchCount
-                      : (current + 1) % contentMatchCount,
-                  );
+                  nextMatch(event.shiftKey ? -1 : 1);
                 }}
-                className="min-h-10 w-full rounded-lg border border-(--line) bg-(--surface-elevated) pl-10 pr-3 text-sm outline-none transition placeholder:text-(--text-tertiary) focus:border-(--accent) focus:ring-2 focus:ring-(--accent-light)"
+                className="field pl-9.5"
               />
             </div>
-            {contentSearch.trim() ? (
-              <div className="mt-1 flex items-center justify-between text-xs text-(--muted)">
-                <span aria-live="polite">
-                  {contentMatchCount
-                    ? `${contentMatchIndex + 1} / ${contentMatchCount}`
-                    : "Không tìm thấy kết quả"}
+            {query ? (
+              <div className="flex items-center gap-1.5 text-sm">
+                <span aria-live="polite" className="tabular-nums text-(--text-secondary)">
+                  {matchCount ? `${contentMatchIndex + 1}/${matchCount} chỗ` : "Không thấy"}
                 </span>
-                <span className="flex gap-1">
-                  <button
-                    type="button"
-                    aria-label="Kết quả trước"
-                    disabled={!contentMatchCount}
-                    onClick={() =>
-                      setContentMatchIndex((current) =>
-                        (current - 1 + contentMatchCount) % contentMatchCount,
-                      )
-                    }
-                    className="rounded px-2 py-1 hover:bg-(--surface) disabled:opacity-40"
-                  >
-                    <ChevronUp size={15} />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="Kết quả tiếp theo"
-                    disabled={!contentMatchCount}
-                    onClick={() =>
-                      setContentMatchIndex(
-                        (current) => (current + 1) % contentMatchCount,
-                      )
-                    }
-                    className="rounded px-2 py-1 hover:bg-(--surface) disabled:opacity-40"
-                  >
-                    <ChevronDown size={15} />
-                  </button>
-                </span>
+                <button type="button" aria-label="Chỗ trước" disabled={!matchCount} onClick={() => nextMatch(-1)} className="btn-ghost px-2.5">
+                  <ChevronUp size={17} />
+                </button>
+                <button type="button" aria-label="Chỗ sau" disabled={!matchCount} onClick={() => nextMatch(1)} className="btn-ghost px-2.5">
+                  <ChevronDown size={17} />
+                </button>
               </div>
             ) : null}
           </div>
-        </div>
-      </div>
-      <div className="space-y-4 p-3 sm:p-4">
-        {(() => {
-          let matchIndex = 0;
-          return filteredChunks.map((chunk) => {
-            const chunkIndex = data.chunks.findIndex(
-              (entry) => entry.id === chunk.id,
-            );
-            return (
-            <article
-              key={chunk.id}
-              ref={(element) => {
-                if (element) chunkRefs.current.set(chunk.id, element);
-                else chunkRefs.current.delete(chunk.id);
-              }}
-              aria-current={activeChunkId === chunk.id ? "true" : undefined}
-              className={`overflow-hidden rounded-2xl border bg-(--bg-elev) shadow-sm transition ${
-                activeChunkId === chunk.id
-                  ? "border-(--accent) ring-2 ring-(--accent)/20"
-                  : "border-(--line) hover:border-(--text-tertiary) hover:shadow-md"
-              }`}
-            >
-              <div
-                ref={(element) => {
-                  if (element) chunkTitleRefs.current.set(chunk.id, element);
-                  else chunkTitleRefs.current.delete(chunk.id);
-                }}
-                className="flex items-center gap-3 border-b border-(--line) bg-(--hover-bg) px-4 py-3"
-              >
-                <span className="flex h-7 min-w-7 items-center justify-center rounded-lg bg-(--accent-light) px-2 text-xs font-semibold text-(--accent)">
-                  {String(chunkIndex + 1).padStart(2, "0")}
-                </span>
-                <h4 className="min-w-0 flex-1 truncate text-xs font-semibold uppercase tracking-widest text-(--muted)">
-                  {chunk.metadata?.heading || "Đoạn nội dung"}
-                </h4>
-                {data.canEdit ? (
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => startEditingChunk(chunk, "name")}
-                      className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-(--line) bg-(--surface-elevated) px-2.5 text-xs font-medium text-(--muted) hover:text-(--accent)"
-                    >
-                      <Pencil size={14} />
-                      Đổi tên
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => startEditingChunk(chunk, "content")}
-                      className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-(--line) bg-(--surface-elevated) px-2.5 text-xs font-medium text-(--muted) hover:text-(--accent)"
-                    >
-                      <Pencil size={14} />
-                      Sửa nội dung
-                    </button>
-                  </div>
-                ) : null}
-                <span className="font-mono text-[10px] text-(--text-tertiary)">
-                  {chunk.id.slice(0, 8)}
-                </span>
-              </div>
-              <div className="px-4 py-5 sm:px-6 sm:py-6">
-                <p className="whitespace-pre-wrap text-sm leading-7 text-(--text)">
-                  {contentSearch.trim()
-                      ? chunkBody(chunk.content, chunk.metadata ?? {})
-                          .split(
-                          new RegExp(
-                            `(${contentSearch.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})`,
-                            "gi",
-                          ),
-                        )
-                        .map((part, index) => {
-                          if (
-                            part.toLocaleLowerCase() !==
-                            contentSearch.trim().toLocaleLowerCase()
-                          ) {
-                            return part;
-                          }
-                          const currentMatchIndex = matchIndex++;
-                          return (
-                            <mark
-                              key={`match-${index}`}
-                              ref={(element) => {
-                                if (element) {
-                                  contentMatchRefs.current[currentMatchIndex] =
-                                    element;
-                                }
-                              }}
-                              className={
-                                currentMatchIndex === contentMatchIndex
-                                  ? "rounded bg-(--warning)/35 px-0.5 text-(--ink) ring-2 ring-(--warning)/30"
-                                  : "rounded bg-(--warning-light) px-0.5 text-(--ink)"
-                              }
-                            >
-                              {part}
-                            </mark>
-                          );
-                        })
-                      : chunkBody(chunk.content, chunk.metadata ?? {})}
-                </p>
-              </div>
-            </article>
-            );
-          });
-        })()}
-        {filteredChunks.length === 0 ? (
-          <p className="rounded-xl border border-dashed border-(--line) bg-(--bg-elev) px-4 py-8 text-center text-sm text-(--muted)">
-            {contentSearch.trim()
-              ? "Không tìm thấy nội dung phù hợp."
-              : "Tài liệu chưa có nội dung đã xử lý."}
-          </p>
-        ) : null}
-      </div>
-      </section>
 
-      <details className="mt-10 overflow-hidden rounded-2xl border border-(--line) bg-(--bg-elev)">
-        <summary className="flex cursor-pointer list-none items-center gap-3 px-4 py-4 transition hover:bg-(--hover-bg) sm:px-5">
-          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-(--surface) text-(--muted)">
-            <Clock3 size={17} />
-          </span>
-          <span className="min-w-0 flex-1">
-            <span className="block text-sm font-semibold">Nhật ký xử lý</span>
-            <span className="mt-0.5 block text-xs text-(--muted)">
-              {data.logs.length} bước xử lý · chi tiết kỹ thuật
-            </span>
-          </span>
-          <ChevronDown
-            aria-hidden="true"
-            className="text-(--muted)"
-            size={18}
-          />
-        </summary>
-        <div className="border-t border-(--line)">
-          {data.logs.length ? (
-            <div className="divide-y divide-(--line)">
-              {data.logs.map((log) => (
-                <div
-                  key={log.id}
-                  className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 text-sm sm:px-5"
-                >
-                  {log.ok ? (
-                    <CheckCircle2
-                      aria-label="Thành công"
-                      className="shrink-0 text-(--success)"
-                      size={16}
-                    />
-                  ) : (
-                    <AlertCircle
-                      aria-label="Thất bại"
-                      className="shrink-0 text-(--danger)"
-                      size={16}
-                    />
-                  )}
-                  <span className="min-w-0 flex-1 font-medium">{log.step}</span>
-                  <time
-                    className="text-xs text-(--muted)"
-                    dateTime={log.createdAt}
-                  >
-                    {new Date(log.createdAt).toLocaleString("vi-VN", {
-                      dateStyle: "short",
-                      timeStyle: "short",
-                    })}
-                  </time>
-                  <span className="w-16 text-right font-mono text-xs text-(--muted)">
-                    {log.durationMs} ms
-                  </span>
-                </div>
+          <div className="bg-(--surface) px-2 py-4 sm:p-8">
+            <article className="sheet mx-auto max-w-[50rem] px-5 py-8 text-[17px] leading-[1.65] sm:px-16 sm:py-14">
+              {shown.map((section) => (
+                <section key={section.id} className="group relative pt-5 first:pt-0">
+                  <Passage id={section.id} blocks={section.blocks} current={query ? contentMatchIndex : undefined} />
+                  {data.canEdit ? (
+                    <div className="reveal absolute right-0 top-3 flex gap-1 rounded-md bg-(--surface-elevated) font-sans text-sm shadow-sm sm:-right-12">
+                      <button
+                        type="button"
+                        onClick={() => startEditingChunk(data.chunks.find(({ id }) => id === section.id)!, "content")}
+                        className="inline-flex min-h-8 items-center gap-1.5 rounded-md px-2 hover:bg-(--hover-bg) hover:text-(--accent)"
+                      >
+                        <Pencil size={14} /> Sửa
+                      </button>
+                      {section.title ? (
+                        <button
+                          type="button"
+                          onClick={() => startEditingChunk(data.chunks.find(({ id }) => id === section.id)!, "name")}
+                          className="min-h-8 rounded-md px-2 hover:bg-(--hover-bg) hover:text-(--accent)"
+                        >
+                          Đổi tên mục
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </section>
               ))}
-            </div>
-          ) : (
-            <p className="px-5 py-4 text-sm text-(--muted)">
-              Chưa có nhật ký xử lý.
-            </p>
-          )}
-        </div>
+              {shown.length === 0 ? <p className="py-10 text-center">Văn bản chưa có nội dung đã xử lý.</p> : null}
+            </article>
+          </div>
+        </section>
+      </div>
+
+      <details className="mt-10 border-y border-(--border)">
+        <summary className="py-3 font-semibold hover:text-(--accent)">Nhật ký xử lý ({data.logs.length} bước)</summary>
+        {data.logs.length ? (
+          <div className="overflow-x-auto pb-4">
+            <table className="register text-sm">
+              <thead>
+                <tr>
+                  <th>Bước</th>
+                  <th>Kết quả</th>
+                  <th>Lúc</th>
+                  <th className="text-right">Thời gian chạy</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.logs.map((log) => (
+                  <tr key={log.id}>
+                    <td>{log.step}</td>
+                    <td className={log.ok ? "" : "font-semibold text-(--danger)"}>{log.ok ? "Xong" : "Lỗi"}</td>
+                    <td className="whitespace-nowrap">
+                      <time dateTime={log.createdAt}>
+                        {new Date(log.createdAt).toLocaleString("vi-VN", { dateStyle: "short", timeStyle: "short" })}
+                      </time>
+                    </td>
+                    <td className="whitespace-nowrap text-right tabular-nums">{log.durationMs.toLocaleString("vi-VN")} ms</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="pb-4 text-sm text-(--text-secondary)">Chưa có bước nào được ghi lại.</p>
+        )}
       </details>
+
       {editingChunkId && chunkEditMode ? (
-        <div
-          className="fixed inset-0 z-40 flex items-center justify-center bg-black/55 p-4"
-          onMouseDown={(event) => {
-            if (
-              event.target === event.currentTarget &&
-              savingChunkId !== editingChunkId
-            ) {
-              setEditingChunkId(undefined);
-              setChunkEditMode(undefined);
-              setChunkEditError("");
-            }
-          }}
-        >
-          <section
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="chunk-edit-dialog-title"
-            className="flex max-h-[min(90vh,52rem)] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-(--line) bg-(--bg-elev) shadow-2xl"
-          >
-            <header className="flex items-start gap-3 border-b border-(--line) px-5 py-4">
-              <div className="min-w-0 flex-1">
-                <h2 id="chunk-edit-dialog-title" className="font-semibold">
-                  {chunkEditMode === "name"
-                    ? "Đổi tên đoạn"
-                    : "Sửa nội dung đoạn"}
-                </h2>
-                <p className="mt-1 truncate text-xs text-(--muted)">
-                  {data.chunks.find((chunk) => chunk.id === editingChunkId)
-                    ?.metadata?.heading || "Đoạn nội dung"}
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={savingChunkId === editingChunkId}
-                aria-label="Đóng cửa sổ chỉnh sửa"
-                onClick={() => {
-                  setEditingChunkId(undefined);
-                  setChunkEditMode(undefined);
-                  setChunkEditError("");
-                }}
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-(--line) text-(--muted) hover:bg-(--surface) disabled:opacity-40"
-              >
-                <X size={17} />
-              </button>
-            </header>
-            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5">
-              {chunkEditError ? (
-                <p
-                  role="alert"
-                  className="rounded-lg border border-(--danger)/40 bg-(--danger-light) px-3 py-2 text-sm text-(--danger)"
-                >
-                  {chunkEditError}
-                </p>
-              ) : null}
-              {chunkEditMode === "name" ? (
-                <div className="space-y-2">
-                  <label
-                    htmlFor="chunk-edit-heading"
-                    className="block text-sm font-medium"
-                  >
-                    Tên đoạn
-                  </label>
-                  <input
-                    id="chunk-edit-heading"
-                    autoFocus
-                    value={chunkDraftHeading}
-                    maxLength={200}
-                    placeholder="Tên đoạn nội dung"
-                    onChange={(event) => setChunkDraftHeading(event.target.value)}
-                    className="min-h-11 w-full rounded-lg border border-(--line) bg-(--surface-elevated) px-3 text-sm outline-none focus:border-(--accent) focus:ring-2 focus:ring-(--accent-light)"
-                  />
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  <p className="rounded-lg border border-(--warning)/40 bg-(--warning-light) px-3 py-2 text-sm leading-5 text-(--warning)">
-                    Thay đổi nội dung ảnh hưởng đến kết quả tìm kiếm và câu trả
-                    lời trong chat. Chỉ mục sẽ được cập nhật sau khi lưu.
-                  </p>
-                  <div className="space-y-2">
-                    <label
-                      htmlFor="chunk-edit-content"
-                      className="block text-sm font-medium"
-                    >
-                      Nội dung đoạn
-                    </label>
-                    <textarea
-                      id="chunk-edit-content"
-                      autoFocus
-                      value={chunkDraftContent}
-                      maxLength={100_000}
-                      rows={Math.min(
-                        20,
-                        Math.max(10, chunkDraftContent.split("\n").length),
-                      )}
-                      onChange={(event) => setChunkDraftContent(event.target.value)}
-                      className="min-h-64 w-full resize-y rounded-xl border border-(--line) bg-(--surface-elevated) p-4 text-sm leading-7 text-foreground outline-none focus:border-(--accent) focus:ring-2 focus:ring-(--accent-light)"
-                    />
-                    <p className="text-right text-xs text-(--muted)">
-                      {chunkDraftContent.length.toLocaleString()} / 100,000
-                    </p>
-                  </div>
-                </div>
-              )}
-            </div>
-            <footer className="flex justify-end gap-2 border-t border-(--line) bg-(--hover-bg) px-5 py-3">
-              <button
-                type="button"
-                disabled={savingChunkId === editingChunkId}
-                onClick={() => {
-                  setEditingChunkId(undefined);
-                  setChunkEditMode(undefined);
-                  setChunkEditError("");
-                }}
-                className="min-h-10 rounded-lg border border-(--line) bg-(--surface-elevated) px-4 text-sm font-medium hover:bg-(--surface) disabled:opacity-50"
-              >
+        <Modal
+          title={chunkEditMode === "name" ? "Đổi tên mục" : "Sửa nội dung mục"}
+          onClose={closeEditor}
+          keep
+          wide={chunkEditMode === "content"}
+          footer={
+            <>
+              <button type="button" disabled={Boolean(savingChunkId)} onClick={closeEditor} className="btn-ghost">
                 Hủy
               </button>
-              <button
-                type="button"
-                disabled={savingChunkId === editingChunkId}
-                onClick={() => void saveChunk(editingChunkId)}
-                className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-(--accent) px-4 text-sm font-semibold text-(--accent-fg) hover:opacity-90 disabled:opacity-50"
-              >
-                <Save size={15} />
-                {savingChunkId === editingChunkId ? "Đang lưu..." : "Lưu"}
+              <button type="button" disabled={Boolean(savingChunkId)} onClick={() => void saveChunk(editingChunkId)} className="btn-primary">
+                {savingChunkId ? "Đang lưu…" : "Lưu"}
               </button>
-            </footer>
-          </section>
-        </div>
+            </>
+          }
+        >
+          {chunkEditError ? (
+            <p role="alert" className="mb-4 border-2 border-(--danger) bg-(--danger-light) px-3 py-2 text-sm">
+              {chunkEditError}
+            </p>
+          ) : null}
+          {chunkEditMode === "name" ? (
+            <label className="block text-sm font-semibold">
+              Tên mục
+              <input
+                autoFocus
+                value={chunkDraftHeading}
+                maxLength={200}
+                onChange={(event) => setChunkDraftHeading(event.target.value)}
+                className="field mt-1.5 font-normal"
+              />
+            </label>
+          ) : (
+            <>
+              <p className="mb-3">
+                Hỏi đáp và tìm kiếm sẽ dùng nội dung bạn lưu ở đây. Tệp gốc không đổi.
+              </p>
+              <textarea
+                aria-label={data.chunks.find(({ id }) => id === editingChunkId)?.metadata.heading || "Nội dung mục"}
+                autoFocus
+                value={chunkDraftContent}
+                maxLength={100_000}
+                rows={Math.min(18, Math.max(10, chunkDraftContent.split("\n").length))}
+                onChange={(event) => setChunkDraftContent(event.target.value)}
+                className="field resize-y leading-7"
+              />
+              <p className="mt-1 text-right text-xs text-(--text-tertiary)">
+                {chunkDraftContent.length.toLocaleString("vi-VN")}/100.000 ký tự
+              </p>
+            </>
+          )}
+        </Modal>
       ) : null}
       {chunkEditWarning ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4">
-          <section
-            role="alertdialog"
-            aria-modal="true"
-            aria-labelledby="chunk-index-warning-title"
-            aria-describedby="chunk-index-warning-description"
-            className="w-full max-w-lg overflow-hidden rounded-2xl border-2 border-(--danger) bg-(--surface-elevated) shadow-2xl"
-          >
-            <header className="flex items-center gap-3 bg-(--danger) px-5 py-4 text-(--accent-fg)">
-              <AlertCircle aria-hidden="true" size={25} className="shrink-0" />
-              <div>
-                <p className="text-xs font-bold uppercase tracking-[0.12em] text-(--accent-fg)/80">
-                  Cảnh báo quan trọng
-                </p>
-                <h2
-                  id="chunk-index-warning-title"
-                  className="mt-1 text-lg font-bold"
-                >
-                  Nội dung đã lưu nhưng chỉ mục chưa sẵn sàng
-                </h2>
-              </div>
-            </header>
-            <div className="space-y-3 px-5 py-5 text-sm leading-6 text-(--text)">
-              <p id="chunk-index-warning-description">{chunkEditWarning}</p>
-              <p className="rounded-lg border border-(--danger)/40 bg-(--danger-light) px-3 py-2 font-medium text-(--danger)">
-                Không dựa vào câu trả lời hoặc kết quả tìm kiếm liên quan đến
-                đoạn này cho đến khi chỉ mục được cập nhật.
-              </p>
-            </div>
-            <footer className="flex justify-end border-t border-(--line) bg-(--hover-bg) px-5 py-3">
-              <button
-                type="button"
-                autoFocus
-                onClick={() => setChunkEditWarning("")}
-                className="rounded-lg bg-(--danger) px-4 py-2.5 text-sm font-semibold text-(--accent-fg) hover:bg-(--danger) focus:outline-none focus:ring-2 focus:ring-(--danger) focus:ring-offset-2 focus:ring-offset-(--surface)"
-              >
-                Tôi đã hiểu
-              </button>
-            </footer>
-          </section>
-        </div>
+        <Modal
+          title="Đã lưu nội dung mới"
+          onClose={() => setChunkEditWarning("")}
+          keep
+          footer={
+            <button type="button" autoFocus onClick={() => setChunkEditWarning("")} className="btn-primary">
+              Tôi đã hiểu
+            </button>
+          }
+        >
+          <p>{chunkEditWarning}</p>
+        </Modal>
       ) : null}
       {chunkEditSuccess ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <section
-            role="alertdialog"
-            aria-modal="true"
-            aria-labelledby="chunk-edit-success-title"
-            className="w-full max-w-md overflow-hidden rounded-2xl border border-(--success)/40 bg-(--surface-elevated) shadow-2xl"
-          >
-            <header className="flex items-center gap-3 bg-(--success) px-5 py-4 text-(--accent-fg)">
-              <CheckCircle2 aria-hidden="true" size={24} className="shrink-0" />
-              <h2 id="chunk-edit-success-title" className="text-lg font-bold">
-                Cập nhật thành công
-              </h2>
-            </header>
-            <div className="px-5 py-5 text-sm leading-6 text-(--text)">
-              {chunkEditSuccess}
-            </div>
-            <footer className="flex justify-end border-t border-(--line) bg-(--hover-bg) px-5 py-3">
-              <button
-                type="button"
-                autoFocus
-                onClick={() => setChunkEditSuccess("")}
-                className="rounded-lg bg-(--success) px-4 py-2.5 text-sm font-semibold text-(--accent-fg) hover:bg-(--success-hover) focus:outline-none focus:ring-2 focus:ring-(--success) focus:ring-offset-2 focus:ring-offset-(--surface)"
-              >
-                Đóng
-              </button>
-            </footer>
-          </section>
-        </div>
+        <p
+          role="status"
+          className="fixed inset-x-4 bottom-20 z-30 mx-auto flex max-w-xl items-start gap-3 rounded-lg bg-(--text) px-4 py-3 text-(--bg) shadow-(--shadow-soft) md:bottom-6"
+        >
+          <span className="flex-1">{chunkEditSuccess}</span>
+          <button type="button" aria-label="Đóng" onClick={() => setChunkEditSuccess("")} className="p-0.5">
+            <X size={18} />
+          </button>
+        </p>
       ) : null}
     </div>
   );

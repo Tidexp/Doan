@@ -2,7 +2,7 @@ import { redirect } from "next/navigation";
 import { requireSession } from "@/lib/auth/guards";
 import QualityClient from "./quality-client";
 
-export const metadata = { title: "Chất lượng dữ liệu" };
+export const metadata = { title: "Đối chiếu văn bản" };
 
 export default async function QualityPage({ searchParams }: { searchParams: Promise<{ q?: string }> }) {
   const session = await requireSession();

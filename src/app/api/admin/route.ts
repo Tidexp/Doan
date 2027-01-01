@@ -13,7 +13,7 @@ import {
 export async function GET() {
   const session = await auth();
   if (!session?.user?.id || session.user.role !== "admin") {
-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    return NextResponse.json({ error: "Bạn không có quyền làm việc này." }, { status: 403 });
   }
 
   const [userRows, deptRows, logs, dups, conflicts, sourceRows] = await Promise.all([

@@ -11,12 +11,12 @@ export async function GET(
 ) {
   const session = await auth();
   if (!session?.user?.id) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return NextResponse.json({ error: "Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại." }, { status: 401 });
   }
 
   const { id } = await context.params;
   if (!(await canAccessSource(session.user, id))) {
-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    return NextResponse.json({ error: "Bạn không có quyền làm việc này." }, { status: 403 });
   }
 
   const [source] = await db
@@ -28,7 +28,7 @@ export async function GET(
     .where(eq(sources.id, id))
     .limit(1);
   if (!source) {
-    return NextResponse.json({ error: "Not found" }, { status: 404 });
+    return NextResponse.json({ error: "Không tìm thấy văn bản này." }, { status: 404 });
   }
 
   const [latestLogs, chunks] = await Promise.all([

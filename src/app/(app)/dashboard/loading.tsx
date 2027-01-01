@@ -1,39 +1,22 @@
-export default function DashboardLoading() {
+export default function HomeLoading() {
   return (
-    <div
-      aria-busy="true"
-      aria-label="Đang tải tổng quan xử lý"
-      className="mx-auto max-w-[1440px] space-y-8 px-4 py-7 sm:px-7 lg:px-10 lg:py-10"
-    >
-      <div className="space-y-3">
-        <div className="h-3 w-36 skeleton rounded" />
-        <div className="h-10 w-64 skeleton rounded" />
-      </div>
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        {Array.from({ length: 4 }, (_, index) => (
-          <div
-            key={index}
-            className="rounded-2xl border border-[var(--line)] bg-[var(--bg-elev)] p-5"
-          >
-            <div className="h-4 w-24 skeleton rounded" />
-            <div className="mt-3 h-9 w-14 skeleton rounded" />
+    <div aria-busy="true" aria-label="Đang tải trang chủ" className="page-pad">
+      <div className="grid gap-x-14 gap-y-12 lg:grid-cols-[minmax(0,1.75fr)_minmax(0,1fr)]">
+        <div>
+          <div className="skeleton h-10 w-full max-w-md" />
+          <div className="skeleton mt-5 h-28" />
+          <div className="mt-16 flex h-53 items-end gap-1 px-4">
+            {[7, 8, 6.5, 7.5].map((width, i) => (
+              <div key={i} className="skeleton h-50" style={{ width: `${width}rem` }} />
+            ))}
           </div>
-        ))}
-      </div>
-      <section>
-        <div className="mb-3 h-5 w-48 skeleton rounded" />
-        <div className="overflow-hidden rounded-2xl border border-[var(--line)] bg-[var(--bg-elev)]">
-          {Array.from({ length: 8 }, (_, index) => (
-            <div
-              key={index}
-              className="flex items-center justify-between border-b border-[var(--line)] px-4 py-4 last:border-0"
-            >
-              <div className="h-4 w-48 skeleton rounded" />
-              <div className="h-4 w-16 skeleton rounded" />
-            </div>
+        </div>
+        <div className="space-y-4 border-t-2 border-(--text) pt-5">
+          {Array.from({ length: 6 }, (_, i) => (
+            <div key={i} className="skeleton h-7" />
           ))}
         </div>
-      </section>
+      </div>
     </div>
   );
 }
